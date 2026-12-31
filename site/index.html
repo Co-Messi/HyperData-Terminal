@@ -83,9 +83,9 @@
               <div class="term-screen">
                 <div class="term-out" id="term-out" aria-hidden="true"></div>
               </div>
-              <figcaption class="vh">Replay of a hyperdata session: the command starts, initializes its liquidation feed, order-flow engine, position scanner and market-data components, prints the six-dashboard menu, and opens the market overview with prices, change, funding and open interest for BTC, ETH, SOL and HYPE.</figcaption>
+              <figcaption class="vh">Replay of a hyperdata session: the command starts, initializes its liquidation feed, order-flow engine, position scanner and market-data components, lists the seven views behind the number keys, and opens the market view with prices, change, funding and open interest for BTC, ETH, SOL and HYPE.</figcaption>
             </figure>
-            <p class="term-caption" aria-hidden="true"><span>Replay of a session. Figures are illustrative, not live.</span><span>Ctrl+C returns to the menu</span></p>
+            <p class="term-caption" aria-hidden="true"><span>Replay of a session. Figures are illustrative, not live.</span><span>Number keys switch views</span></p>
           </div>
         </div>
 
@@ -105,24 +105,24 @@
     <section class="section" id="dashboards" aria-labelledby="dash-title">
       <div class="wrap">
         <div class="section-head">
-          <h2 id="dash-title" class="rv">Six dashboards. One command.</h2>
-          <p class="rv" style="--i:1">Run <code class="inline-code">hyperdata</code> and pick a view from the menu. Every dashboard reads from the same data hub and updates in real time.</p>
+          <h2 id="dash-title" class="rv">Seven views. One command.</h2>
+          <p class="rv" style="--i:1">Run <code class="inline-code">hyperdata</code> and switch views with the number keys. Move with the arrows, open any wallet with enter, filter by coin with <code class="inline-code">/</code>. Every view reads from the same data hub and updates in real time.</p>
         </div>
 
         <div class="table-wrap dash-table rv" style="--i:2">
           <table>
-            <caption class="vh">The six dashboards, what each shows, and where its data comes from</caption>
+            <caption class="vh">The seven views, what each shows, and where its data comes from</caption>
             <thead>
               <tr><th scope="col">Key</th><th scope="col">Dashboard</th><th scope="col">Shows</th><th scope="col" class="col-src">Source</th></tr>
             </thead>
             <tbody>
-              <tr><td class="key">[1]</td><td class="name">Liquidation Watch</td><td class="desc">BTC positions closest to liquidation on Hyperliquid. Distance-to-liquidation is tracked in real time, so you can see which whales are about to get wiped.</td><td class="col-src">Hyperliquid</td></tr>
-              <tr><td class="key">[2]</td><td class="name">Liquidation Stream</td><td class="desc">Multi-exchange liquidation feed from Hyperliquid, Binance, Bybit and OKX, with size, price and exchange for every event.</td><td class="col-src">4 exchanges</td></tr>
-              <tr><td class="key">[3]</td><td class="name">Liquidation Heatmap</td><td class="desc">Price-level view of where liquidations are concentrated for all cryptos: long-liquidation risk below price, short-liquidation risk above it.</td><td class="col-src">4 exchanges</td></tr>
-              <tr><td class="key">[4]</td><td class="name">CVD Order Flow</td><td class="desc">Cumulative volume delta for BTC, combined from Hyperliquid and Binance trades, with each venue's share shown separately. See whether buyers or sellers are in control.</td><td class="col-src">Hyperliquid + Binance</td></tr>
-              <tr><td class="key">[5]</td><td class="name">Market Overview</td><td class="desc">Funding rates, open interest and prices for 50 assets across exchanges. Spot divergences and funding extremes at a glance.</td><td class="col-src">Cross-exchange</td></tr>
-              <tr><td class="key">[6]</td><td class="name">Whale Tracker</td><td class="desc">The largest open positions on Hyperliquid: size, entry price, PnL and liquidation price for the biggest players.</td><td class="col-src">Hyperliquid</td></tr>
-              <tr><td class="key">[0]</td><td class="name">All Dashboards</td><td class="desc">The combined view, everything at once.</td><td class="col-src">All</td></tr>
+              <tr><td class="key">[1]</td><td class="name">All Dashboards</td><td class="desc">The combined view, everything at once.</td><td class="col-src">All</td></tr>
+              <tr><td class="key">[2]</td><td class="name">Whale Tracker</td><td class="desc">The largest open positions on Hyperliquid: size, entry price, PnL and liquidation price for the biggest players.</td><td class="col-src">Hyperliquid</td></tr>
+              <tr><td class="key">[3]</td><td class="name">Liquidation Watch</td><td class="desc">Tracked positions closest to liquidation on Hyperliquid. Distance-to-liquidation is tracked in real time, so you can see which whales are about to get wiped.</td><td class="col-src">Hyperliquid</td></tr>
+              <tr><td class="key">[4]</td><td class="name">Liquidation Heatmap</td><td class="desc">Price-level view of where liquidations are concentrated for all cryptos: long-liquidation risk below price, short-liquidation risk above it.</td><td class="col-src">Hyperliquid</td></tr>
+              <tr><td class="key">[5]</td><td class="name">CVD Order Flow</td><td class="desc">Cumulative volume delta per coin, combined from Hyperliquid and Binance trades, with each venue's share shown separately. See whether buyers or sellers are in control.</td><td class="col-src">Hyperliquid + Binance</td></tr>
+              <tr><td class="key">[6]</td><td class="name">Liquidation Stream</td><td class="desc">Multi-exchange liquidation feed from Hyperliquid, Binance, Bybit and OKX, with size, price and exchange for every event.</td><td class="col-src">4 exchanges</td></tr>
+              <tr><td class="key">[7]</td><td class="name">Market Overview</td><td class="desc">Funding rates, open interest and prices for 50 assets across exchanges. Spot divergences and funding extremes at a glance.</td><td class="col-src">Cross-exchange</td></tr>
             </tbody>
           </table>
         </div>
@@ -178,7 +178,7 @@
             <figure class="frame rv" style="--i:3">
               <div class="frame-bar" aria-hidden="true"><span>hyperdata — starting up</span><span>1600 × 867</span></div>
               <img src="screenshot-combined.png" width="1600" height="867" alt="HyperData Terminal starting up: the HYPERDATA banner, the list of components being initialized (liquidation feed, order flow engine, position scanner, market data), the active dashboards, and a progress bar reporting all systems online." loading="lazy" decoding="async">
-              <figcaption>Start-up. The hub brings each component online before the menu appears.</figcaption>
+              <figcaption>Start-up. The hub brings each component online before the dashboard appears.</figcaption>
             </figure>
           </div>
         </div>
@@ -330,7 +330,7 @@
         <div class="split">
           <div class="prose">
             <h2 id="install-title" class="rv">One command to live data.</h2>
-            <p class="rv" style="--i:1; margin-top: 28px;">Install it, run it. The first launch opens the dashboard menu with data streaming from all five exchanges. Skip the menu with <code class="inline-code">hyperdata heatmap</code>, <code class="inline-code">hyperdata whales</code> or <code class="inline-code">hyperdata all</code>.</p>
+            <p class="rv" style="--i:1; margin-top: 28px;">Install it, run it. The first launch opens the dashboard with data streaming from all five exchanges. Open on one view with <code class="inline-code">hyperdata heatmap</code>, <code class="inline-code">hyperdata whales</code> or <code class="inline-code">hyperdata all</code>.</p>
             <dl class="reqs rv" style="--i:2">
               <div><dt>Requires</dt><dd>Python 3.12 or newer, with pipx or uv</dd></div>
               <div><dt>API keys</dt><dd>None for the dashboards or the API. Only the optional LLM agent needs one.</dd></div>

@@ -1,15 +1,7 @@
-"""Combined multi-panel dashboard — all panels in a single terminal view."""
+"""The "All" view: as many panels as the terminal has room for."""
 from __future__ import annotations
 
-import asyncio
-from datetime import datetime, timezone
-
-from rich import box
-from rich.console import Console
 from rich.layout import Layout
-from rich.live import Live
-from rich.panel import Panel
-from rich.text import Text
 
 from hyperdata_terminal.dashboards.hub_panels import (
     HubCVD,
@@ -19,129 +11,107 @@ from hyperdata_terminal.dashboards.hub_panels import (
     HubMarket,
     HubMarketIntel,
     HubSmartMoney,
-    HubStatusPanel,
     HubWhales,
 )
 from hyperdata_terminal.dashboards.liquidation_heatmap import LiquidationHeatmapDashboard
-from hyperdata_terminal.data_layer.hub import HyperDataHub
+
+# Three columns need about 50 characters each before their tables wrap.
+WIDE_COLUMNS, WIDE_LINES = 156, 42
+MEDIUM_COLUMNS = 100
+
+# Short wording for the checks people actually hit; anything else shows its name.
+_CHECK_REASONS = {
+    "order_flow": "no trades arriving",
+    "order_flow_binance": "no Binance trades",
+    "order_flow_hyperliquid": "Hyperliquid trades interrupted",
+    "orderbook": "order book frozen",
+    "position_scanner": "position scan behind",
+    "market_data": "prices not refreshing",
+    "deribit_iv": "no Deribit data",
+    "btc_price": "BTC price not confirmed",
+    "btc_long_short_ratio": "long/short not cross-checked",
+    "funding_symbols": "no Binance or Bybit funding",
+}
+
+
+def health_badge(result: dict | None, demo: bool = False) -> tuple[str, str]:
+    """Map the data-health monitor's overall verdict to a header badge.
+
+    The terminal never claims live when a feed is frozen (STALE), disagrees
+    with reference data (DRIFT), or is only partially fed, for example with
+    one order-flow venue silent (PARTIAL).
+    """
+    if demo:
+        return "DEMO", "bold magenta"
+    if result is None:
+        return "… STARTING", "bold yellow"
+    return {
+        "ok":    ("✓ LIVE", "bold bright_green"),
+        "warn":  ("⚠ PARTIAL", "bold yellow"),
+        "stale": ("⚠ STALE", "bold bright_red"),
+        "drift": ("⚠ DRIFT", "bold yellow"),
+        "fail":  ("⚠ DEGRADED", "bold bright_red"),
+    }.get(result.get("overall"), ("? UNKNOWN", "bold yellow"))
+
+
+def health_reason(result: dict | None) -> str:
+    """Why the badge is not LIVE: the worst check, and how many more."""
+    checks = (result or {}).get("checks", [])
+    bad = [c for s in ("fail", "warn") for c in checks if c["status"] == s]
+    if not bad:
+        return ""
+    reason = _CHECK_REASONS.get(bad[0]["name"], bad[0]["name"].replace("_", " "))
+    # Lead with a silent feed over a check that merely could not be verified.
+    if bad[0]["status"] == "warn":
+        feeds = [c for c in bad if c["category"] == "freshness"]
+        if feeds:
+            reason = _CHECK_REASONS.get(feeds[0]["name"], feeds[0]["name"].replace("_", " "))
+    return f"{reason}, {len(bad) - 1} more (?)" if len(bad) > 1 else reason
 
 
 class CombinedDashboard:
-    """All dashboards in a unified layout, powered by one hub."""
+    """Panels over one hub. The most important ones survive on a small screen."""
 
-    def __init__(self, hub: HyperDataHub, refresh_rate: float = 1.0) -> None:
-        self.hub = hub
-        self.console = Console()
-        self.refresh_rate = refresh_rate
-        self.cycle = 0
+    hints = ""
+    filters_by_coin = charts_one_coin = False
 
+    def __init__(self, hub) -> None:
+        self.whales = HubWhales(hub)
         self.liq_watch = HubLiqWatch(hub)
         self.liq_stream = HubLiqStream(hub)
         self.heatmap = LiquidationHeatmapDashboard(scanner=hub.positions)
         self.cvd = HubCVD(hub)
         self.hlp = HubHLP(hub)
         self.market = HubMarket(hub)
-        self.smart_money = HubSmartMoney(hub)
-        self.whales = HubWhales(hub)
-        self.status_panel = HubStatusPanel(hub)
         self.market_intel = HubMarketIntel(hub)
+        self.smart_money = HubSmartMoney(hub)
 
-    def _health_badge(self) -> tuple[str, str]:
-        """Map the data-health monitor's overall verdict to a header badge.
+    def handle(self, key: str) -> bool:
+        return False
 
-        Replaces the old hardcoded green 'LIVE' so the terminal never claims
-        live when a feed is frozen (STALE), disagrees with reference data
-        (DRIFT), or is only partially fed — e.g. one order-flow venue silent
-        (PARTIAL). 'warn' is not 'LIVE': something is missing.
-        """
-        monitor = getattr(self.hub, "health", None)
-        result = monitor.latest() if monitor is not None else None
-        if result is None:
-            return "… STARTING", "bold yellow"
-        overall = result.get("overall")
-        return {
-            "ok":    ("✓ LIVE", "bold bright_green"),
-            "warn":  ("⚠ PARTIAL", "bold yellow"),
-            "stale": ("⚠ STALE", "bold bright_red"),
-            "drift": ("⚠ DRIFT", "bold yellow"),
-            "fail":  ("⚠ DEGRADED", "bold bright_red"),
-        }.get(overall, ("● LIVE", "bold bright_green"))
+    def columns(self, width: int, height: int) -> list[list[tuple[object, int]]]:
+        """Panels per column, each with its share of the height."""
+        if width >= WIDE_COLUMNS and height >= WIDE_LINES:
+            return [
+                [(self.whales, 4), (self.liq_watch, 3), (self.heatmap, 3)],
+                [(self.cvd, 4), (self.liq_stream, 3), (self.hlp, 4)],
+                [(self.market, 4), (self.market_intel, 4), (self.smart_money, 4)],
+            ]
+        if width >= MEDIUM_COLUMNS:
+            left = [(self.whales, 1), (self.liq_watch, 1)]
+            right = [(self.market, 1), (self.cvd, 1)]
+            if height >= 36:
+                left.append((self.heatmap, 1))
+                right.append((self.liq_stream, 1))
+            return [left, right]
+        return [[(self.whales, 1), (self.liq_watch, 1)] if height >= 16 else [(self.whales, 1)]]
 
-    def build(self) -> Layout:
-        self.cycle += 1
-        for panel in [self.liq_watch, self.liq_stream, self.cvd, self.hlp, self.market, self.smart_money, self.whales, self.market_intel]:
-            panel.cycle = self.cycle
-        self.heatmap.cycle = self.cycle
-        # Update heatmap data from scanner
-        if self.hub.positions:
-            self.heatmap.positions = list(self.hub.positions.positions)
-            self.heatmap.market_prices = dict(self.hub.positions.market_prices)
-
-        layout = Layout()
-        layout.split_column(
-            Layout(name="header", size=3),
-            Layout(name="body", ratio=1),
-        )
-
-        now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-        badge_label, badge_style = self._health_badge()
-        header = Text()
-        header.append("  \u26a1 HYPERDATA COMMAND CENTER \u26a1", style="bold bright_cyan")
-        header.append("  |  ", style="dim")
-        header.append(f"Cycle #{self.cycle}", style="bright_white")
-        header.append("  |  ", style="dim")
-        header.append(badge_label, style=badge_style)
-        header.append("  |  ", style="dim")
-        header.append(f"Liqs: {self.hub.status.total_liquidations:,}", style="bright_yellow")
-        header.append("  |  ", style="dim")
-        header.append(f"Trades: {self.hub.status.total_trades_processed:,}", style="bright_green")
-        header.append("  |  ", style="dim")
-        header.append(now_str, style="dim bright_white")
-
-        layout["header"].update(Panel(header, box=box.SIMPLE, border_style="dim"))
-
-        layout["body"].split_row(
-            Layout(name="left", ratio=2),
-            Layout(name="center", ratio=2),
-            Layout(name="right", ratio=2),
-        )
-
-        layout["left"].split_column(
-            Layout(name="liq_watch", ratio=1),
-            Layout(name="liq_stream", ratio=1),
-            Layout(name="heatmap", ratio=1),
-        )
-        layout["liq_watch"].update(self.liq_watch.build_compact())
-        layout["liq_stream"].update(self.liq_stream.build_compact())
-        layout["heatmap"].update(self.heatmap.build_compact())
-
-        layout["center"].split_column(
-            Layout(name="cvd", ratio=2),
-            Layout(name="hlp", ratio=2),
-            Layout(name="status", ratio=1),
-        )
-        layout["cvd"].update(self.cvd.build_compact())
-        layout["hlp"].update(self.hlp.build_compact())
-        layout["status"].update(self.status_panel.build())
-
-        layout["right"].split_column(
-            Layout(name="market", ratio=1),
-            Layout(name="market_intel", ratio=1),
-            Layout(name="smart_money", ratio=1),
-            Layout(name="whales", ratio=1),
-        )
-        layout["market"].update(self.market.build_compact())
-        layout["market_intel"].update(self.market_intel.build_compact())
-        layout["smart_money"].update(self.smart_money.build_compact())
-        layout["whales"].update(self.whales.build_compact())
-
-        return layout
-
-    async def run(self) -> None:
-        with Live(self.build(), console=self.console, refresh_per_second=4, screen=True, vertical_overflow="visible") as live:
-            try:
-                while True:
-                    live.update(self.build())
-                    await asyncio.sleep(self.refresh_rate)
-            except (KeyboardInterrupt, asyncio.CancelledError):
-                pass
+    def render(self, width: int, height: int) -> Layout:
+        body = Layout()
+        columns = []
+        for panels in self.columns(width, height):
+            column = Layout()
+            column.split_column(*(Layout(panel.build_compact(), ratio=ratio) for panel, ratio in panels))
+            columns.append(column)
+        body.split_row(*columns)
+        return body

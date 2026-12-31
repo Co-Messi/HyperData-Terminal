@@ -28,6 +28,38 @@ their own labelled line. `get_stats()` defaults to `include_estimated=True`
 for API compatibility (`/v1/liquidations/stats?include_estimated=false` for
 confirmed only) and always reports `confirmed_*` and `heuristic_*` separately.
 
+## Which wallets are tracked
+
+Hyperliquid has no "largest positions" endpoint, so whale and liquidation data
+is only as good as the list of wallets behind it. There are two sources:
+
+- **Whales** (`data_layer/whale_index.py`): once a day the terminal downloads
+  Hyperliquid's public leaderboard file (about 40 MB) and keeps up to 400
+  wallets, the top 300 by daily and the top 300 by weekly PnL, gains and losses
+  alike. PnL finds large positions better than account size does. On 2026-12-31
+  this list was checked against 978 wallets: it held the owners of all 20 of
+  the largest positions, 98 of the largest 100 and 95% of the dollar value.
+  The 978 were themselves picked from the leaderboard, so a whale outside it
+  would not show in that test. A wallet with a known position of $5M or more stays
+  on the list even when its PnL no longer ranks. The list is cached in the data directory. If the
+  download fails the cached list stays in use; without one, only the second
+  source is left.
+- **Active traders**: wallets seen in recent trades, up to 2,000.
+
+Whales are scanned first after start (all of them within about two minutes),
+then the 20 with the largest positions are re-fetched every cycle and the others
+in turn. These lists are a large sample, not every account: totals are a
+lower bound.
+
+### Positions without a liquidation price
+
+For an account with enough margin Hyperliquid returns no `liquidationPx`: no
+price move would liquidate the position. Such positions show `none`, are left
+out of the heatmap and of every "closest to liquidation" list, and are `null` in
+the REST and MCP output. Version 1.0.0 derived a price from the leverage setting
+instead. In a live check, 91 of the 93 positions it showed within 5% of
+liquidation were such guesses, so numbers from before this fix are far too high.
+
 ## Order flow / CVD
 
 - CVD is computed from **both** Hyperliquid and Binance Futures trades, and
@@ -165,7 +197,8 @@ Every WebSocket feed connects with `heartbeat=20`, so a half-open TCP connection
 raises and reconnects instead of silently freezing. On top of that:
 
 - Each feed tracks `last_message_at`; `is_stale()` trips after a per-feed
-  threshold (order flow 30s, orderbook 15s).
+  threshold (order flow 30s, orderbook 45s: the healthy `l2Book` feed itself
+  pauses for about 18s between bursts).
 - The orderbook engine force-reconnects a socket that is open but silent past
   2× the threshold; the hub does the same for the Hyperliquid trade socket.
 - `OrderBookSnapshot.stale` is recomputed at read time.
@@ -173,15 +206,16 @@ raises and reconnects instead of silently freezing. On top of that:
   arrives — a successful `start()` only creates tasks and is never shown as
   `connected`.
 - The position scanner is bounded: each cycle re-fetches at most 150
-  addresses (round-robin) and serves the rest from a per-address cache whose
+  addresses (whales first, see below, the rest round-robin) and serves the rest from a per-address cache whose
   distance-to-liquidation is recomputed from fresh mids. Every position
   carries `scanned_at`; `/v1/whales` and `/v1/positions/danger-zone` carry
   `as_of`; `/v1/health` carries `position_scan.scan_age_seconds`,
   `stale_after_seconds` and `full_pass_worst_case_seconds`. The tracked set
-  is capped (3,000 in the store, re-synced into the scanner after every
-  hourly prune, plus at most what discovery adds in between), and the
+  is capped (2,000 in the store, re-synced into the scanner after every
+  hourly prune, plus at most what discovery adds in between, plus the 400
+  whales), and the
   staleness threshold is **derived** from the worst-case healthy full pass
-  over that cap with a 1.5× margin — about 25 minutes — rather than
+  over that cap with a 1.5× margin — about 33 minutes — rather than
   hand-picked. A scanner that has not re-fetched a displayed position within
   that window reads `stale` (feed status, health check, whales panel) —
   never `connected`; a healthy one never does.
@@ -205,7 +239,7 @@ only) and caches the result; the dashboard badge and `/v1/health` read it.
 | Order flow freshness (blended) | engine `is_stale()` | some venue delivering trades |
 | Order flow freshness per venue | engine `venue_freshness()` | `ok` (warn if this venue is out, fail if all are) |
 | Orderbook freshness | engine `is_stale()` | not stale |
-| Position scanner freshness | scanner `is_stale()` | last cycle and every displayed position younger than `POSITION_STALE_AFTER_SECONDS` (~25 min, derived from the tracked-set cap) (warn before the first cycle) |
+| Position scanner freshness | scanner `is_stale()` | last cycle and every displayed position younger than `POSITION_STALE_AFTER_SECONDS` (~33 min, derived from the tracked-set cap) (warn before the first cycle) |
 | Market data freshness | hub refresh stamp | < 30s |
 | Funding/consistency | hub | sane bands, funding sign vs L/S agree |
 

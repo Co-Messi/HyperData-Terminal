@@ -108,6 +108,8 @@ class Strategy(ABC):
                 -> list[TrackedPosition(address, symbol, side, size_usd,
                                         entry_price, liq_price, leverage,
                                         unrealized_pnl)]
+               liq_price is 0.0 and distance_pct is inf when the exchange
+               reports no liquidation price (check position.has_liq_price)
 
         SPOT PRICES & BASIS
             hub.spot.get_latest(symbol)

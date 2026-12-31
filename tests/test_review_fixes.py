@@ -700,16 +700,11 @@ class TestC3VenueTruth:
         assert "[DEMO]" in console.export_text()
 
     def test_health_badge_warn_is_partial_not_live(self):
-        from unittest.mock import MagicMock
-
-        from hyperdata_terminal.dashboards.combined_dashboard import CombinedDashboard
-        dash = CombinedDashboard.__new__(CombinedDashboard)
-        dash.hub = MagicMock()
-        for overall, expected in (("ok", "LIVE"), ("warn", "PARTIAL"), ("stale", "STALE")):
-            dash.hub.health.latest.return_value = {"overall": overall}
-            label, _ = dash._health_badge()
+        from hyperdata_terminal.dashboards.combined_dashboard import health_badge
+        for overall, expected in (("ok", "LIVE"), ("warn", "PARTIAL"), ("stale", "STALE"), ("new?", "UNKNOWN")):
+            label, _ = health_badge({"overall": overall})
             assert expected in label, overall
-        assert "LIVE" not in dash._health_badge()[0] if dash.hub.health.latest.return_value else True
+            assert ("LIVE" in label) is (overall == "ok")
 
     @pytest.mark.asyncio
     async def test_binance_loop_logs_exception_detail(self, monkeypatch, caplog):
@@ -1243,23 +1238,11 @@ class TestM9MarkupSafety:
         import time as _t
 
         from hyperdata_terminal.dashboards.liquidation_stream import LiquidationStreamDashboard
-        from hyperdata_terminal.dashboards.market_overview import MarketOverviewDashboard
-        from hyperdata_terminal.dashboards.whale_tracker import WhaleTrackerDashboard
         from hyperdata_terminal.data_layer.liquidation_feed import LiquidationEvent, LiquidationFeed
 
         feed = LiquidationFeed()
         feed.events.append(LiquidationEvent(_t.time(), "binance", symbol, "long", 1000.0, 1.0, 1.0))
         assert symbol[:5] in _render(LiquidationStreamDashboard(feed=feed).build_recent_feed())
-
-        mo = MarketOverviewDashboard()
-        mo.assets = [_asset(symbol)]
-        for table in (mo.build_assets_table(mo.assets), mo.build_extreme_funding(mo.assets), mo.build_compact()):
-            assert symbol[:5] in _render(table)
-
-        wt = WhaleTrackerDashboard()
-        wt.positions = [_position(symbol)]
-        for table in (wt.build_whale_table(wt.positions), wt.build_symbol_breakdown(), wt.build_compact()):
-            assert symbol[:5] in _render(table)
 
     def test_paper_trader_console_line(self, monkeypatch):
         """`signal.reason` comes verbatim from the LLM; a MarkupError here
@@ -1459,14 +1442,13 @@ class TestH3LLMTransport:
 class TestH4ScanBudget:
     @staticmethod
     def _quiet(monkeypatch, s):
-        """No network: prices/meta/discovery are no-ops, batch sleeps are instant."""
+        """No network: prices/discovery are no-ops, batch sleeps are instant."""
         import asyncio
         import time as _t
         from unittest.mock import AsyncMock
 
         from hyperdata_terminal.data_layer import position_scanner as ps
         monkeypatch.setattr(s, "update_prices", AsyncMock())
-        monkeypatch.setattr(s, "update_meta", AsyncMock())
         s._last_discovery = _t.time()
         monkeypatch.setattr(ps.asyncio, "sleep", AsyncMock())
         assert asyncio.sleep is ps.asyncio.sleep

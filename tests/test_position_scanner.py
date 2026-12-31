@@ -61,13 +61,8 @@ def _mock_session(json_payload) -> MagicMock:
 
 MOCK_ALL_MIDS = {"BTC": "71000.0", "ETH": "3500.0", "SOL": "150.0"}
 
-MOCK_META = {
-    "universe": [
-        {"name": "BTC", "maintenanceMarginRatio": "0.03"},
-        {"name": "ETH", "maintenanceMarginRatio": "0.03"},
-        {"name": "SOL", "maintenanceMarginRatio": "0.05"},
-    ]
-}
+# ── Unit tests ───────────────────────────────────────────────────
+
 
 MOCK_CLEARINGHOUSE_STATE = {
     "assetPositions": [
@@ -98,8 +93,6 @@ MOCK_CLEARINGHOUSE_STATE = {
 }
 
 
-# ── Unit tests ───────────────────────────────────────────────────
-
 class TestTrackedPosition:
     def test_creation(self):
         p = _make_position()
@@ -112,54 +105,6 @@ class TestTrackedPosition:
         assert p.side == "short"
         assert p.symbol == "ETH"
         assert p.distance_pct == 1.5
-
-
-class TestLiquidationPriceCalculation:
-    def test_long_liq_price(self):
-        scanner = PositionScanner()
-        scanner.market_meta = MOCK_META
-        liq = scanner._calculate_liq_price("long", 70_000.0, 10.0, "BTC")
-        # liq = 70000 * (1 - 1/10 + 0.03/10) = 70000 * 0.903 = 63210
-        assert abs(liq - 63_210.0) < 0.01
-
-    def test_short_liq_price(self):
-        scanner = PositionScanner()
-        scanner.market_meta = MOCK_META
-        liq = scanner._calculate_liq_price("short", 70_000.0, 10.0, "BTC")
-        # liq = 70000 * (1 + 1/10 - 0.03/10) = 70000 * 1.097 = 76790
-        assert abs(liq - 76_790.0) < 0.01
-
-    def test_zero_leverage_returns_zero(self):
-        scanner = PositionScanner()
-        scanner.market_meta = MOCK_META
-        assert scanner._calculate_liq_price("long", 70_000.0, 0.0, "BTC") == 0.0
-
-    def test_unknown_coin_uses_default_mm(self):
-        scanner = PositionScanner()
-        scanner.market_meta = MOCK_META
-        liq = scanner._calculate_liq_price("long", 100.0, 5.0, "UNKNOWN")
-        # default mm = 0.03, liq = 100 * (1 - 1/5 + 0.03/5) = 100 * 0.806 = 80.6
-        assert abs(liq - 80.6) < 0.01
-
-    def test_high_mm_sol(self):
-        scanner = PositionScanner()
-        scanner.market_meta = MOCK_META
-        liq = scanner._calculate_liq_price("long", 150.0, 10.0, "SOL")
-        # mm=0.05, liq = 150 * (1 - 0.1 + 0.005) = 150 * 0.905 = 135.75
-        assert abs(liq - 135.75) < 0.01
-
-
-class TestMaintenanceMarginLookup:
-    def test_known_coin(self):
-        scanner = PositionScanner()
-        scanner.market_meta = MOCK_META
-        assert scanner._get_maintenance_margin("BTC") == 0.03
-        assert scanner._get_maintenance_margin("SOL") == 0.05
-
-    def test_unknown_coin_defaults(self):
-        scanner = PositionScanner()
-        scanner.market_meta = MOCK_META
-        assert scanner._get_maintenance_margin("MEME") == 0.03
 
 
 class TestFilterMethods:
@@ -290,7 +235,6 @@ class TestGetPositionsForAddress:
     async def test_parses_clearinghouse_state(self):
         scanner = PositionScanner()
         scanner.market_prices = {"BTC": 71_000.0, "ETH": 3_500.0}
-        scanner.market_meta = MOCK_META
         scanner._session = _mock_session(MOCK_CLEARINGHOUSE_STATE)
 
         positions = await scanner.get_positions_for_address(_addr("fed"))
@@ -312,14 +256,15 @@ class TestGetPositionsForAddress:
     async def test_empty_positions(self):
         scanner = PositionScanner()
         scanner.market_prices = {}
-        scanner.market_meta = MOCK_META
         scanner._session = _mock_session({"assetPositions": [], "marginSummary": {}})
 
         positions = await scanner.get_positions_for_address(_addr("e"))
         assert positions == []
 
     @pytest.mark.asyncio
-    async def test_fallback_liq_price_when_missing(self):
+    async def test_missing_liq_price_is_never_invented(self):
+        """91 of 93 positions shown within 5% of liquidation were fully backed
+        accounts whose price had been guessed from the leverage setting."""
         state = {
             "assetPositions": [
                 {
@@ -339,12 +284,18 @@ class TestGetPositionsForAddress:
 
         scanner = PositionScanner()
         scanner.market_prices = {"BTC": 70_000.0}
-        scanner.market_meta = MOCK_META
         scanner._session = _mock_session(state)
 
         positions = await scanner.get_positions_for_address(_addr("f"))
         assert len(positions) == 1
-        assert abs(positions[0].liq_price - 63_210.0) < 0.01
+        assert positions[0].liq_price == 0.0 and not positions[0].has_liq_price
+        assert positions[0].distance_pct == float("inf")
+
+        # The per-cycle distance refresh must not turn "none" into 100%.
+        scanner._position_cache = {_addr("f"): positions}
+        scanner.positions = scanner._assemble_positions()
+        assert scanner.positions[0].distance_pct == float("inf")
+        assert scanner.get_danger_zone(100) == []
 
 
 class TestDiscoverAddresses:
@@ -377,30 +328,6 @@ class TestUpdatePrices:
         assert scanner.market_prices["BTC"] == 71_000.0
         assert scanner.market_prices["ETH"] == 3_500.0
         assert scanner.market_prices["SOL"] == 150.0
-
-
-class TestUpdateMeta:
-    @pytest.mark.asyncio
-    async def test_update_meta(self):
-        scanner = PositionScanner()
-        scanner._session = _mock_session(MOCK_META)
-
-        await scanner.update_meta()
-        assert scanner.market_meta == MOCK_META
-        assert scanner._meta_updated_at > 0
-
-    @pytest.mark.asyncio
-    async def test_meta_caching(self):
-        scanner = PositionScanner()
-        scanner.market_meta = MOCK_META
-        scanner._meta_updated_at = float("inf")
-
-        mock_session = MagicMock()
-        mock_session.post = MagicMock()
-        scanner._session = mock_session
-
-        await scanner.update_meta()
-        mock_session.post.assert_not_called()
 
 
 class TestDistanceCalculation:

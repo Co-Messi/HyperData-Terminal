@@ -78,10 +78,11 @@ class TestCli:
         for args in (before, after):
             assert args.no_boot is True and args.api_port == 8421
 
-    def test_symbol_only_on_symbol_dashboards(self):
-        assert self._parse("cvd", "--symbol", "ETH").symbol == "ETH"
+    def test_symbol_on_every_view_that_can_filter(self):
+        for view in ("cvd", "heatmap", "whales", "liq", "stream", "market"):
+            assert self._parse(view, "--symbol", "ETH").symbol == "ETH"
         with pytest.raises(SystemExit):
-            self._parse("market", "--symbol", "ETH")
+            self._parse("all", "--symbol", "ETH")
 
     def test_paper_options(self):
         args = self._parse("paper", "-s", "cvd_momentum", "-s", "./mine.py", "--interval", "5", "--minutes", "1")
@@ -375,7 +376,7 @@ def test_empty_bucket_has_zero_coverage():
 
 @pytest.mark.parametrize("value,expected", [
     (0.053, "0.05%"), (154.638, "154.64%"), (999.0, "999.00%"), (970.58, "970.58%"),
-    (1500.0, ">999%"), (math.inf, ">999%"), (math.nan, ">999%"),
+    (1500.0, ">999%"), (math.inf, "none"), (math.nan, "none"),
 ])
 def test_distance_formatter(value, expected):
     from hyperdata_terminal.utils.helpers import format_distance_pct

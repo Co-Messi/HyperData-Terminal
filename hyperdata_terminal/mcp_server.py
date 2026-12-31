@@ -8,7 +8,8 @@ and answers tool calls from its in-memory state, so calls are instant and
 cost no exchange requests. Everything is read-only: there is no trading,
 no keys and no account access.
 
-Data needs a short warmup after launch (markets ~5s, whale positions ~30s,
+Data needs a short warmup after launch (markets ~5s, the largest whales ~10s
+after a 40 MB wallet list has downloaded and all of them ~2 minutes,
 order-flow windows fill over their own length). Every result carries a
 ``meta`` block with uptime and per-source readiness so an agent can tell
 "nothing happened" from "not loaded yet".
@@ -34,9 +35,10 @@ Good first calls: get_market_overview (what is moving), get_liquidation_heatmap
 get_whale_positions, get_order_flow (who is aggressing), get_liquidations.
 
 Every result has `meta`: check meta.warnings before concluding that something is
-absent. Liquidations marked estimated are Hyperliquid large prints, not confirmed
-liquidations. Whale and liquidation-distance data cover the Hyperliquid wallets
-the hub has discovered, not every account.
+absent. A null liquidation price means Hyperliquid reports none: the position is
+fully backed. Liquidations marked estimated are Hyperliquid large prints, not confirmed
+liquidations. Whale and liquidation-distance data cover about 400 wallets picked
+from Hyperliquid's leaderboard plus wallets seen trading, not every account.
 """
 
 
@@ -70,7 +72,14 @@ class HubTools:
         if not hub.market.assets:
             warnings.append("market data not loaded yet (first ~5s)")
         if not hub.positions.positions:
-            warnings.append("whale/position scan not complete yet (first ~30s)")
+            warnings.append("whale/position scan has not returned anything yet (first few seconds)")
+        else:
+            scan = hub.positions.freshness()
+            if hub.whale_index.notice:
+                warnings.append(f"{hub.whale_index.notice}: some of the largest positions may be missing")
+            elif scan["whales_scanned"] < scan["whale_addresses"]:
+                warnings.append(f"first whale scan in progress: {scan['whales_scanned']} of "
+                                f"{scan['whale_addresses']} wallets checked (takes about 2 minutes)")
         if hub.hlp.get_latest_snapshot() is None:
             warnings.append("HLP vault snapshot pending")
         return {
@@ -96,7 +105,8 @@ class HubTools:
             "size_usd": _num(p.size_usd, 0),
             "entry_price": _num(p.entry_price, 6),
             "mark_price": _num(p.current_price, 6),
-            "liquidation_price": _num(p.liq_price, 6),
+            # null = Hyperliquid reports no liquidation price (fully backed)
+            "liquidation_price": _num(p.liq_price, 6) if p.has_liq_price else None,
             "distance_to_liquidation_pct": _num(p.distance_pct, 3),
             "leverage": _num(p.leverage, 1),
             "unrealized_pnl_usd": _num(p.unrealized_pnl, 0),

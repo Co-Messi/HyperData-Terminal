@@ -16,8 +16,8 @@ python -m pytest tests/ -v --live
 ruff check hyperdata_terminal tests
 
 # Terminal dashboards (live data from 5 exchanges)
-hyperdata                      # menu
-hyperdata all --no-boot        # one dashboard directly: liq, stream, heatmap, cvd, market, whales, all
+hyperdata                      # interactive dashboard, "All" view
+hyperdata whales --no-boot     # open on one view: liq, stream, heatmap, cvd, market, whales, all
 
 # Headless API server
 hyperdata api --port 8420
@@ -48,7 +48,7 @@ The package is `hyperdata_terminal/` (PyPI: `hyperdata-terminal`; the PyPI name
 Exchanges (Hyperliquid, Binance, Bybit, OKX, Coinbase, Deribit)
     |  WebSocket + REST
     v
-HyperDataHub (14 data components)
+HyperDataHub (15 data components)
     |
     +---> Terminal dashboards (Rich TUI)          terminal.py, dashboards/
     +---> REST API + WebSocket (/v1/*)            api_server.py
@@ -58,7 +58,11 @@ HyperDataHub (14 data components)
 
 **Data components** (all in `hyperdata_terminal/data_layer/`): each is a dataclass for the data model plus a collector/engine class with `start()`/`stop()`; the hub wires them together.
 
-Components: liquidation_feed (4 exchanges), orderflow_engine (CVD), position_scanner, market_data, funding_rates, long_short_ratio, orderbook, spot_prices, deribit (DVOL), smart_money, hlp_tracker, alerts, persistence (SQLite), address_store.
+Components: liquidation_feed (4 exchanges), orderflow_engine (CVD), position_scanner, whale_index, market_data, funding_rates, long_short_ratio, orderbook, spot_prices, deribit (DVOL), smart_money, hlp_tracker, alerts, persistence (SQLite), address_store.
+
+**Terminal UI** (`dashboards/`): `app.py` is the full-screen loop behind the `hyperdata` command (`cvd_dashboard.py` and `liquidation_stream.py` keep a small demo loop of their own for `python -m`). It reads keys (`keys.py`, standard library), keeps the current view, coin filter and wallet page, and redraws once a second and on every key. `views.py` holds the full-screen views, most of them a `TableView` (`table_view.py`: cursor, sort, filter, scroll); `combined_dashboard.py` picks `hub_panels.py` panels by terminal size. Views only read hub state: never fetch or call `scan()` from one.
+
+**Whale list** (`data_layer/whale_index.py`): daily download of Hyperliquid's leaderboard, ~400 wallets by PnL, cached in the data dir. `PositionScanner` gives them `WHALE_SCAN_SLOTS` of each cycle's fixed budget.
 
 **API Server** (`api_server.py`): aiohttp.web embedded in the hub's event loop. All endpoints under `/v1/`. WebSocket at `/v1/ws` streams events. Loopback by default; no cross-origin access unless `HYPERDATA_CORS_ORIGINS` lists the origin.
 
@@ -81,6 +85,7 @@ Components: liquidation_feed (4 exchanges), orderflow_engine (CVD), position_sca
 - **WebSocket broadcast**: `_broadcast()` enqueues per client; each client has a bounded queue drained by its own writer task.
 - **Live by default**: every CLI entry point runs `HyperDataHub(demo=False)`. A `demo=True` path (synthetic generators in `hub_demo.py`) exists only as an offline dev tool; the health monitor is disabled under demo.
 - **Confirmed vs estimated**: Hyperliquid large prints are `LiquidationEvent(confirmed=False)`. Anything that totals liquidations for display, alerts or strategies uses `get_stats(include_estimated=False)`.
+- **No liquidation price**: `TrackedPosition.liq_price` 0.0 and `distance_pct` inf mean Hyperliquid reports none (`has_liq_price` is False). Never derive one.
 - **HLP**: AUM and session PnL from the parent's `vaultDetails` (never PnL from the AUM change), positions netted per coin, gross exposure per vault, fills via `userFillsByTime` watermarks with forward paging, absorptions grouped by transaction hash and upserted by hash.
 - **Estimated liquidations live in `LiquidationFeed.estimated_events`**, apart from confirmed `events`, so they can never evict confirmed ones.
 - **Source fallbacks**: spot (Binance, Coinbase, OKX) and L/S (Binance, Bybit, OKX) record `source` on every snapshot and skip a failing source for 10 minutes if it is geoblocked (401/403/451), 30 seconds otherwise (`utils.helpers.source_cooldown_seconds`).

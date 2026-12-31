@@ -10,7 +10,7 @@ Free and open source. Public feeds only: no API keys, no account, nothing to sig
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://www.python.org)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
-<img src="https://raw.githubusercontent.com/Co-Messi/HyperData-Terminal/main/assets/demo.gif" width="900" alt="hyperdata all: liquidation watch, confirmed liquidations across exchanges, order flow with warmup labels, the HLP vault, market intelligence, smart money and the largest Hyperliquid positions, updating live">
+<img src="https://raw.githubusercontent.com/Co-Messi/HyperData-Terminal/main/assets/demo.gif" width="900" alt="hyperdata: the overview, then the largest Hyperliquid positions, one wallet opened with enter, positions closest to liquidation filtered to ETH, the liquidation heatmap and the market table">
 
 ```bash
 pipx install hyperdata-terminal
@@ -21,8 +21,8 @@ hyperdata
 
 ## Why people run it
 
-- **See where leverage gets wiped before it happens.** A liquidation heatmap and a "closest to liquidation" list built from thousands of live Hyperliquid wallets, for every listed asset. The kind of view paid dashboards charge for.
-- **Watch the biggest books on Hyperliquid.** Size, entry, liquidation price, PnL and leverage of the largest open positions, plus Hyperliquid's own market maker (the HLP vault: AUM, net delta, gross exposure) and the liquidations it absorbs.
+- **See where leverage gets wiped before it happens.** A liquidation heatmap and a "closest to liquidation" list built from the liquidation prices Hyperliquid itself reports for its top traders and active wallets, for every listed asset. The kind of view paid dashboards charge for.
+- **Watch the biggest books on Hyperliquid.** About 400 wallets picked daily from its public leaderboard, scanned first: size, entry, liquidation price, PnL and leverage, and one key to open everything a wallet holds. Plus Hyperliquid's own market maker (the HLP vault: AUM, net delta, gross exposure) and the liquidations it absorbs.
 - **Know when the data is wrong.** Every feed is cross-checked and labelled LIVE, PARTIAL, STALE or DRIFT. Confirmed liquidations are never mixed with guesses. Order flow says when a timeframe is still warming up instead of printing a fake signal. See [docs/DATA_INTEGRITY.md](docs/DATA_INTEGRITY.md).
 - **Plug it into your AI agent.** `hyperdata mcp` gives Claude, Cursor or any MCP client ten read only tools over the same live data.
 - **Build on it.** A local REST and WebSocket API, and a paper trading engine that runs your strategy file on live prices.
@@ -42,11 +42,10 @@ Requires Python 3.12 or newer. Want the MCP server too? `pipx install "hyperdata
 
 | Command | What you get |
 |---|---|
-| `hyperdata` | Menu of every dashboard |
-| `hyperdata all` | Everything at once (the view in the GIF) |
+| `hyperdata` | The interactive dashboard (starts on the overview) |
 | `hyperdata heatmap --symbol ETH` | Price levels where positions get liquidated |
 | `hyperdata whales` | Largest open Hyperliquid positions |
-| `hyperdata liq` | BTC positions closest to liquidation |
+| `hyperdata liq` | Positions closest to liquidation |
 | `hyperdata stream` | Liquidations across Hyperliquid, Binance, Bybit and OKX |
 | `hyperdata cvd --symbol SOL` | Cumulative volume delta and order flow signals |
 | `hyperdata market` | Top Hyperliquid perps and funding extremes |
@@ -55,19 +54,32 @@ Requires Python 3.12 or newer. Want the MCP server too? `pipx install "hyperdata
 | `hyperdata mcp` | MCP server for AI agents (stdio) |
 | `hyperdata verify` | One shot data integrity report, exits 1 on failure |
 
-Add `--no-boot` to skip the start animation. `Ctrl+C` returns to the menu or exits. Positions take about 30 seconds to load on the first scan.
+`hyperdata whales` and the like only choose the first view. Once inside:
+
+| Key | Does |
+|---|---|
+| `1` to `7`, `tab` | Switch view: All, Whales, Near liq, Heatmap, Flow, Liqs, Market |
+| `↑` `↓`, page up/down | Move through a table |
+| `enter` | Open the wallet, or the coin's heatmap |
+| `/` | Show one coin only |
+| `s` | Change the sort order |
+| `←` `→` | Previous or next coin (heatmap, order flow) |
+| `?` | All keys, and which data checks pass |
+| `esc`, `q` | Back, quit |
+
+Add `--no-boot` to skip the start animation. The largest whales show within about 10 seconds of the first start on a fast connection, all of them within two minutes. To know who the whales are it downloads Hyperliquid's leaderboard (about 40 MB) on the first start and then once a day; on a slow line the list fills in as it downloads, and the app says so. It works from 80x24 up; the full overview needs about 156x45.
 
 ## Dashboards
 
-| Dashboard | What it shows |
+| View | What it shows |
 |---|---|
-| **Liquidation Watch** | Positions closest to liquidation, bucketed by distance (under 1%, 2%, 5%) with long and short totals. |
-| **Liquidation Heatmap** | USD that gets liquidated at each price level around the current price: longs below, shorts above. Any listed asset. |
-| **Whale Tracker** | The largest open Hyperliquid positions with entry, liquidation price, distance, PnL and leverage. |
-| **Liquidation Stream** | Confirmed liquidations from OKX, Bybit, Binance and Hyperliquid, with per exchange coverage notes. |
-| **CVD Order Flow** | Buy versus sell aggression for 1m to 4h windows, combined from Hyperliquid and Binance trades and always shown per venue. |
-| **Market Overview** | The top 20 Hyperliquid perps by volume (price, 24h change, funding, open interest, volume) and the 10 most extreme funding rates, hourly and annualized. |
-| **All** | Everything above plus the HLP vault, smart money ranking, Deribit implied volatility, spot basis and long/short ratios. |
+| **All** | The most important panels your terminal has room for. At full size also the HLP vault, smart money ranking, Deribit implied volatility, spot basis and long/short ratios. |
+| **Whales** | The largest open positions among tracked wallets with entry, liquidation price, distance, PnL and leverage. Enter opens the wallet. |
+| **Near liq** | Positions of $10K or more closest to liquidation, with long and short totals within 1%, 2% and 5%. |
+| **Heatmap** | USD that gets liquidated at each price level around the current price: longs below, shorts above. Any listed asset. |
+| **Flow** | Buy versus sell aggression for 1m to 4h windows, combined from Hyperliquid and Binance trades and always shown per venue. |
+| **Liqs** | Confirmed liquidations from OKX, Bybit, Binance and Hyperliquid. `e` adds large Hyperliquid trades, clearly marked. |
+| **Market** | Every Hyperliquid perp: price, 24h change, volume, open interest, funding and premium. |
 
 ## MCP server for AI agents
 
@@ -177,7 +189,7 @@ Helper modules next to your strategy file can be imported, at the top of the fil
 | **Coinbase** | Spot fallback for basis | REST |
 | **Deribit** | DVOL implied volatility | REST |
 
-Coverage is honest, not a census. Hyperliquid has no public liquidation feed, so its confirmed liquidations are the ones an HLP vault took the other side of (a few an hour, counted once per liquidation even when two vaults filled it); trades of $10K or more are shown separately as estimated large prints and never counted as liquidations. Binance futures is blocked in some regions (the US among them): there the Binance CVD leg reads `silent` and spot, long/short and the price cross check fall back to Coinbase, Bybit or OKX, each value naming its source. Details: [docs/DATA_INTEGRITY.md](docs/DATA_INTEGRITY.md).
+Coverage is honest, not a census. Positions come from about 400 leaderboard wallets plus up to 2,000 seen trading, so totals are a lower bound, and a position Hyperliquid gives no liquidation price is never given a made up one. Hyperliquid has no public liquidation feed, so its confirmed liquidations are the ones an HLP vault took the other side of (a few an hour, counted once per liquidation even when two vaults filled it); trades of $10K or more are shown separately as estimated large prints and never counted as liquidations. Binance futures is blocked in some regions (the US among them): there the Binance CVD leg reads `silent` and spot, long/short and the price cross check fall back to Coinbase, Bybit or OKX, each value naming its source. Details: [docs/DATA_INTEGRITY.md](docs/DATA_INTEGRITY.md).
 
 ## Configuration
 
@@ -195,7 +207,7 @@ Everything works without configuration. Optional settings go in a `.env` in the 
 ```
 Hyperliquid  Binance  Bybit  OKX  Coinbase  Deribit      (public WebSocket + REST)
         \       |       |     |      |       /
-         HyperDataHub: 14 async components, one event loop, SQLite writer thread
+         HyperDataHub: 15 async components, one event loop, SQLite writer thread
         /        |            |             \
   dashboards   REST + WS    MCP server    paper trading
    (Rich)       (/v1/*)     (stdio)       (your strategies)

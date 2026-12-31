@@ -99,6 +99,15 @@ def _serialize(obj: Any) -> Any:
     return obj
 
 
+def _serialize_position(p: Any) -> dict[str, Any]:
+    """A tracked position; liq_price and distance_pct are null when Hyperliquid
+    reports no liquidation price (internally 0.0 and inf)."""
+    out = _serialize(p)
+    if not p.has_liq_price:
+        out["liq_price"] = None
+    return out
+
+
 def _host_header_is_loopback(host_header: str) -> bool:
     """True if an HTTP Host header names a loopback address.
 
@@ -1053,7 +1062,7 @@ class HyperDataAPI:
             # "as of" for this payload (each position also carries scanned_at).
             "as_of": self.hub.positions.as_of(whales),
             "scan_age_seconds": _serialize(self.hub.positions.scan_age_seconds()),
-            "positions": [_serialize(p) for p in whales],
+            "positions": [_serialize_position(p) for p in whales],
         })
 
     async def handle_danger_zone(self, request: web.Request) -> web.Response:
@@ -1064,7 +1073,7 @@ class HyperDataAPI:
             "count": len(positions),
             "as_of": self.hub.positions.as_of(positions),
             "scan_age_seconds": _serialize(self.hub.positions.scan_age_seconds()),
-            "positions": [_serialize(p) for p in positions],
+            "positions": [_serialize_position(p) for p in positions],
         })
 
     # ── Public metrics ────────────────────────────────────────────

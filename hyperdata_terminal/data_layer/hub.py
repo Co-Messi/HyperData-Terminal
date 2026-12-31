@@ -55,6 +55,7 @@ from hyperdata_terminal.data_layer.position_scanner import (
 )
 from hyperdata_terminal.data_layer.smart_money import SmartMoneyEngine, SmartMoneySignal, WalletProfile
 from hyperdata_terminal.data_layer.spot_prices import SpotPriceCollector, SpotPriceSnapshot
+from hyperdata_terminal.data_layer.whale_index import WhaleIndex
 from hyperdata_terminal.paths import DATA_DIR
 
 logger = logging.getLogger(__name__)
@@ -186,6 +187,7 @@ class HyperDataHub:
         self.store = DataStore()
         self.liquidations = LiquidationFeed()
         self.positions = PositionScanner()
+        self.whale_index = WhaleIndex(on_update=self.positions.set_whales)
         # DEFAULT_SYMBOLS (config/settings.py). Nothing expands this list at
         # runtime: the Hyperliquid shard plan is fixed for the session at
         # OrderFlowEngine.start(), and add_symbol() only adds buckets.
@@ -429,6 +431,9 @@ class HyperDataHub:
             on_ok=lambda: setattr(s, "orderflow_engine", "connecting"),
             on_fail=lambda: setattr(s, "orderflow_engine", "error"),
         )
+        # Loads the cached whale list at once, then refreshes it in the
+        # background: the 40 MB download never delays startup.
+        await self._start_component("whale_index", self.whale_index.start())
         await self._start_component("smart_money", self.smart_money.start())
         await self._start_component(
             "hlp_tracker", self.hlp.start(),
@@ -505,6 +510,7 @@ class HyperDataHub:
             components = (
                 ("liquidation_feed", self.liquidations),
                 ("orderflow_engine", self.orderflow),
+                ("whale_index", self.whale_index),
                 ("smart_money", self.smart_money),
                 ("hlp_tracker", self.hlp),
                 ("funding_rates", self.funding),
@@ -551,7 +557,7 @@ class HyperDataHub:
                 else:
                     all_positions = await self.positions.scan()
                     self.status.tracked_positions = len(all_positions)
-                    self.status.discovered_addresses = len(self.positions.discovered_addresses)
+                    self.status.discovered_addresses = self.positions.tracked_count
                     # 'connected' only after a scan actually succeeded.
                     self.status.position_scanner = "connected"
 

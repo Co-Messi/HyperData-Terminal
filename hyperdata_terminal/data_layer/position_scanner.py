@@ -10,13 +10,13 @@ from dataclasses import dataclass, field
 import aiohttp
 
 from hyperdata_terminal.data_layer import address_store
+from hyperdata_terminal.data_layer.whale_index import MAX_WHALES
 
 logger = logging.getLogger(__name__)
 
 API_URL = "https://api.hyperliquid.xyz/info"
 
 RATE_LIMIT_PER_SEC = 10
-META_CACHE_TTL = 300  # 5 minutes
 
 # Per-cycle address budget (H4). scan() used to walk EVERY tracked address
 # at 10 req/s, so cycle time grew linearly with the store — 50k addresses
@@ -27,6 +27,19 @@ META_CACHE_TTL = 300  # 5 minutes
 # prices every cycle. Every position carries the time it was actually
 # scanned.
 SCAN_ADDRESS_BUDGET = 150
+
+# Part of that budget kept for the whale list (whale_index.py); the rest goes
+# to wallets found in recent trades. Until every whale has been looked at once
+# whales take the whole budget, so the largest positions show up first. After
+# that the WHALE_HOT_SLOTS wallets with the largest known positions are
+# re-fetched every cycle and the others oldest first.
+WHALE_SCAN_SLOTS = 60
+WHALE_HOT_SLOTS = 20
+# A wallet known to hold a position this large stays on the whale list when a
+# refresh no longer ranks it: PnL ranks who moved, and a big position can have
+# a quiet day. At most WHALE_KEEP_MAX of them, inside MAX_WHALES.
+WHALE_KEEP_USD = 5_000_000.0
+WHALE_KEEP_MAX = 100
 
 # Seconds the hub sleeps between scan() cycles (HyperDataHub's default
 # scan_interval). Lives here because the staleness threshold below is
@@ -45,7 +58,7 @@ BATCH_SLEEP_SECONDS = 1.0
 # so a broken endpoint still surfaces as staleness, not as a slow cycle.)
 BATCH_LATENCY_ALLOWANCE_SECONDS = 1.0
 
-# Allowance per cycle for the allMids/meta refresh that precedes the batches.
+# Allowance per cycle for the allMids refresh that precedes the batches.
 CYCLE_OVERHEAD_ALLOWANCE_SECONDS = 1.0
 
 # Address discovery: every DISCOVERY_INTERVAL_SECONDS scan() pulls recent
@@ -74,7 +87,7 @@ def scan_cycle_seconds_worst_case(
 ) -> float:
     """Wall-clock seconds one hub scan cycle takes when every request is
     answered within its latency allowance: the batches, the sleeps between
-    them, the price/meta refresh and the hub's idle interval."""
+    them, the price refresh and the hub's idle interval."""
     batches = -(-budget // RATE_LIMIT_PER_SEC)
     return (
         batches * BATCH_LATENCY_ALLOWANCE_SECONDS
@@ -90,9 +103,11 @@ def full_pass_seconds_worst_case(
     scan_interval: float = SCAN_INTERVAL_SECONDS,
 ) -> float:
     """Longest a healthy scanner can take to re-fetch EVERY tracked address
-    once: the cycles a round-robin pass over `tracked` needs, plus one
-    discovery run (a pass of this length always contains at most one)."""
-    cycles = -(-tracked // budget)
+    once: the cycles a round-robin pass over `tracked` needs with the slots
+    whales leave over, the cycles a new whale list may claim whole, and one
+    discovery run (a pass of this length always contains at most one). A full
+    whale rotation is shorter than this, so it covers whales too."""
+    cycles = -(-tracked // (budget - WHALE_SCAN_SLOTS)) + -(-MAX_WHALES // budget)
     discovery = len(DISCOVERY_SYMBOLS) * BATCH_LATENCY_ALLOWANCE_SECONDS
     return cycles * scan_cycle_seconds_worst_case(budget, scan_interval) + discovery
 
@@ -120,8 +135,8 @@ class TrackedPosition:
     size_usd: float
     entry_price: float
     current_price: float
-    liq_price: float
-    distance_pct: float
+    liq_price: float       # 0.0 = the exchange reports none (see has_liq_price)
+    distance_pct: float    # percent from price to liq_price; inf when there is none
     leverage: float
     unrealized_pnl: float
     margin_used: float
@@ -130,13 +145,21 @@ class TrackedPosition:
     # size, entry, liq price and PnL are as of this moment.
     scanned_at: float = 0.0
 
+    @property
+    def has_liq_price(self) -> bool:
+        """False for a position with enough margin that no price liquidates it."""
+        return self.liq_price > 0
+
 
 @dataclass
 class PositionScanner:
     positions: list[TrackedPosition] = field(default_factory=list)
     discovered_addresses: set[str] = field(default_factory=set)
     market_prices: dict[str, float] = field(default_factory=dict)
-    market_meta: dict = field(default_factory=dict)
+    # Hyperliquid's largest accounts, best first. Kept apart from
+    # discovered_addresses: that set follows the store and its retention cap,
+    # and a whale that has not traded lately must not be pruned with it.
+    whale_addresses: list[str] = field(default_factory=list)
     scan_budget: int = SCAN_ADDRESS_BUDGET
     # End of the last completed scan() cycle (0 = never).
     last_scan_at: float = 0.0
@@ -147,12 +170,15 @@ class PositionScanner:
     # Per-position freshness is scanned_at, not this stamp.
     last_full_pass_at: float = 0.0
 
-    _meta_updated_at: float = field(default=0.0, repr=False)
     _request_times: list[float] = field(default_factory=list, repr=False)
     _session: aiohttp.ClientSession | None = field(default=None, repr=False)
     # address -> positions from its last successful scan (possibly []).
     _position_cache: dict[str, list[TrackedPosition]] = field(default_factory=dict, repr=False)
     _scan_cursor: int = field(default=0, repr=False)
+    # whale address -> when it was last requested, successfully or not.
+    _whale_requested_at: dict[str, float] = field(default_factory=dict, repr=False)
+    _whales_changed: bool = field(default=False, repr=False)
+    _scan_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
 
     def __post_init__(self):
         self._load_discovered_addresses()
@@ -162,25 +188,22 @@ class PositionScanner:
     async def scan(self) -> list[TrackedPosition]:
         """One bounded scan cycle.
 
-        Refreshes prices/meta, runs discovery when due, fetches positions for
-        the next SCAN_ADDRESS_BUDGET addresses in round-robin order, then
-        rebuilds self.positions from the whole cache with distance_pct
-        recomputed against the fresh mids. Cycle time is therefore bounded
-        by the budget, not by the size of the address store.
+        Refreshes prices, runs discovery when due, fetches positions for the
+        addresses _next_addresses() picks, and rebuilds self.positions from
+        the whole cache with distance_pct recomputed against the fresh mids.
+        Cycle time is bounded by the budget, not by the size of the store.
+
+        The hub's scan loop is the only caller in the app. Everything else
+        reads self.positions: a second concurrent scan would double the
+        request weight, so overlapping calls wait for each other.
         """
-        async with aiohttp.ClientSession() as session:
+        async with self._scan_lock, aiohttp.ClientSession() as session:
             self._session = session
             try:
-                # Independent updates: one endpoint failing must not discard
-                # the other's result (meta is a 5-min cache — losing a refresh
-                # means stale maintenance margins for the whole window).
-                results = await asyncio.gather(
-                    self.update_prices(), self.update_meta(),
-                    return_exceptions=True,
-                )
-                for name, res in zip(("update_prices", "update_meta"), results):
-                    if isinstance(res, BaseException):
-                        logger.warning("[scanner] %s failed: %r", name, res)
+                try:
+                    await self.update_prices()
+                except Exception as exc:
+                    logger.warning("[scanner] update_prices failed: %r", exc)
 
                 # Discover new addresses: always on first run, then every
                 # DISCOVERY_INTERVAL_SECONDS.
@@ -192,45 +215,117 @@ class PositionScanner:
                     await self.discover_addresses()
                     self._last_discovery = _time.time()
 
-                # Forget cached positions of addresses that were pruned.
-                for addr in [a for a in self._position_cache if a not in self.discovered_addresses]:
-                    del self._position_cache[addr]
+                self._forget_untracked()
+                pass_start = self._scan_cursor
+                self._whales_changed = False
+                addresses, wrapped = self._next_addresses(self.scan_budget)
+                left = self.scan_budget
+                while addresses:
+                    if self._whales_changed:
+                        # The list arrived mid-cycle (first start: the download
+                        # takes seconds). Spend the rest of this cycle on it, and
+                        # start the interrupted round-robin slice over next time.
+                        self._whales_changed = False
+                        self._scan_cursor = pass_start
+                        addresses, wrapped = self._next_addresses(left)[0], False
+                    batch, addresses = addresses[:RATE_LIMIT_PER_SEC], addresses[RATE_LIMIT_PER_SEC:]
+                    left -= len(batch)
+                    # Marked when sent, not when picked: a pick can still be
+                    # dropped above, and must then keep its place in the queue.
+                    listed = set(self.whale_addresses)
+                    sent_at = _time.time()
+                    self._whale_requested_at.update((a, sent_at) for a in batch if a in listed)
+                    results = await asyncio.gather(
+                        *[self.get_positions_for_address(addr) for addr in batch],
+                        return_exceptions=True,
+                    )
+                    fetched_at = _time.time()
+                    for addr, result in zip(batch, results):
+                        if isinstance(result, list):
+                            for p in result:
+                                p.scanned_at = fetched_at
+                            self._position_cache[addr] = result
+                        # A failed request keeps the previous cached entry
+                        # (still carrying its older scanned_at) rather than
+                        # silently reading as "no positions".
 
-                # Round-robin slice of the tracked set for this cycle.
-                addresses = sorted(self.discovered_addresses)
-                n = len(addresses)
-                if n:
-                    start = self._scan_cursor % n
-                    take = min(self.scan_budget, n)
-                    slice_ = [addresses[(start + i) % n] for i in range(take)]
-                    if start + take >= n:
-                        self.last_full_pass_at = _time.time()
-                    self._scan_cursor = (start + take) % n
-
-                    for batch_start in range(0, len(slice_), RATE_LIMIT_PER_SEC):
-                        batch = slice_[batch_start: batch_start + RATE_LIMIT_PER_SEC]
-                        results = await asyncio.gather(
-                            *[self.get_positions_for_address(addr) for addr in batch],
-                            return_exceptions=True,
-                        )
-                        fetched_at = _time.time()
-                        for addr, result in zip(batch, results):
-                            if isinstance(result, list):
-                                for p in result:
-                                    p.scanned_at = fetched_at
-                                self._position_cache[addr] = result
-                            # A failed request keeps the previous cached entry
-                            # (still carrying its older scanned_at) rather than
-                            # silently reading as "no positions".
-
-                        if batch_start + RATE_LIMIT_PER_SEC < len(slice_):
-                            await asyncio.sleep(BATCH_SLEEP_SECONDS)
+                    # Publish as we go: a first scan shows whales within a
+                    # second or two instead of after the whole cycle.
+                    self.positions = self._assemble_positions()
+                    if addresses:
+                        await asyncio.sleep(BATCH_SLEEP_SECONDS)
 
                 self.positions = self._assemble_positions()
                 self.last_scan_at = _time.time()
+                if wrapped:
+                    self.last_full_pass_at = self.last_scan_at
                 return self.positions
             finally:
                 self._session = None
+
+    # ── Which addresses to scan ──────────────────────────────────
+
+    def set_whales(self, addresses: list[str]) -> list[str]:
+        """Replace the whale list, keeping the largest known holders whether the
+        new list ranks them high, low or not at all. WhaleIndex calls this on
+        every refresh. Returns the resulting list."""
+        size = {a: max((p.size_usd for p in ps), default=0.0) for a, ps in self._position_cache.items()}
+        holders = sorted((a for a in size if size[a] >= WHALE_KEEP_USD), key=lambda a: -size[a])[:WHALE_KEEP_MAX]
+        ranked = set(addresses)
+        unranked = [a for a in holders if a not in ranked]
+        # Cut the new list from its end, stepping over the holders in it.
+        surplus = len(addresses) + len(unranked) - MAX_WHALES
+        protected, cut = set(holders), set()
+        for a in reversed(addresses):
+            if len(cut) >= surplus:
+                break
+            if a not in protected:
+                cut.add(a)
+        self.whale_addresses = [a for a in addresses if a not in cut] + unranked
+        self._whales_changed = True
+        listed = set(self.whale_addresses)
+        self._whale_requested_at = {a: t for a, t in self._whale_requested_at.items() if a in listed}
+        return self.whale_addresses
+
+    @property
+    def tracked_count(self) -> int:
+        """Distinct wallets tracked: the whale list plus trade discovery."""
+        return len(self.discovered_addresses.union(self.whale_addresses))
+
+    def _forget_untracked(self) -> None:
+        """Drop cached positions of addresses that are no longer tracked."""
+        tracked = self.discovered_addresses.union(self.whale_addresses)
+        for addr in [a for a in self._position_cache if a not in tracked]:
+            del self._position_cache[addr]
+
+    def _next_whales(self, budget: int) -> list[str]:
+        requested = self._whale_requested_at
+        never = [a for a in self.whale_addresses if a not in requested]
+        picks = never[:budget]
+        room = min(WHALE_SCAN_SLOTS, budget) - len(picks)
+        if room > 0:
+            chosen = set(picks)
+            known = [a for a in self.whale_addresses if a not in chosen]
+            largest = {a: max((p.size_usd for p in self._position_cache.get(a, ())), default=0.0) for a in known}
+            hot = sorted(known, key=lambda a: -largest[a])[:min(WHALE_HOT_SLOTS, room)]
+            chosen.update(hot)
+            rest = sorted((a for a in known if a not in chosen), key=lambda a: requested[a])
+            picks += hot + rest[:room - len(hot)]
+        return picks
+
+    def _next_addresses(self, budget: int) -> tuple[list[str], bool]:
+        """Up to `budget` addresses for this cycle, and whether they complete a round-robin
+        pass over the wallets found in trades."""
+        picks = self._next_whales(budget)
+        others = sorted(self.discovered_addresses.difference(self.whale_addresses))
+        n = len(others)
+        take = min(budget - len(picks), n)
+        if take <= 0:
+            return picks, False
+        start = self._scan_cursor % n
+        picks += [others[(start + i) % n] for i in range(take)]
+        self._scan_cursor = (start + take) % n
+        return picks, start + take >= n
 
     def _assemble_positions(self) -> list[TrackedPosition]:
         """Every cached position, distance re-derived from the freshest mids."""
@@ -240,7 +335,8 @@ class PositionScanner:
                 price = self.market_prices.get(p.symbol, 0.0)
                 if price > 0:
                     p.current_price = price
-                    p.distance_pct = abs(price - p.liq_price) / price * 100
+                    if p.has_liq_price:
+                        p.distance_pct = abs(price - p.liq_price) / price * 100
                 out.append(p)
         return sorted(out, key=lambda p: p.distance_pct)
 
@@ -285,7 +381,9 @@ class PositionScanner:
             "scan_age_seconds": None if age == float("inf") else round(age, 1),
             "oldest_position_age_seconds": round(self.oldest_position_age_seconds(now), 1),
             "last_full_pass_at": self.last_full_pass_at or None,
-            "tracked_addresses": len(self.discovered_addresses),
+            "tracked_addresses": self.tracked_count,
+            "whale_addresses": len(self.whale_addresses),
+            "whales_scanned": sum(1 for a in self.whale_addresses if a in self._position_cache),
             "scan_budget_per_cycle": self.scan_budget,
             "stale_after_seconds": POSITION_STALE_AFTER_SECONDS,
             "full_pass_worst_case_seconds": full_pass_seconds_worst_case(),
@@ -367,19 +465,17 @@ class PositionScanner:
             leverage_info = pos.get("leverage", {})
             leverage_value = float(leverage_info.get("value", 1)) if isinstance(leverage_info, dict) else 1.0
 
-            liq_price_raw = pos.get("liquidationPx")
-            if liq_price_raw is not None and liq_price_raw != "":
-                liq_price = float(liq_price_raw)
-            else:
-                liq_price = self._calculate_liq_price(
-                    side, entry_price, leverage_value, coin
-                )
-
             current_price = self.market_prices.get(coin, entry_price)
 
-            if current_price > 0:
+            # No liquidationPx means the account holds enough margin that no
+            # price liquidates this position. Never derive one from the
+            # leverage setting: that put 20x-labelled but fully backed
+            # positions at the top of every "closest to liquidation" list.
+            liq_price = float(pos.get("liquidationPx") or 0.0)
+            if liq_price > 0 and current_price > 0:
                 distance_pct = abs(current_price - liq_price) / current_price * 100
             else:
+                liq_price = max(liq_price, 0.0)
                 distance_pct = float("inf")
 
             num_positions = max(len(data["assetPositions"]), 1)
@@ -436,44 +532,13 @@ class PositionScanner:
                 zones["within_5pct"]["total_value"] += p.size_usd
         return zones
 
-    # ── Price & meta updates ─────────────────────────────────────
+    # ── Price updates ────────────────────────────────────────────
 
     async def update_prices(self):
         """Fetch latest mid prices for all assets."""
         data = await self._post({"type": "allMids"})
         if isinstance(data, dict):
             self.market_prices = {k: float(v) for k, v in data.items()}
-
-    async def update_meta(self):
-        """Fetch market metadata (maintenance margins, etc). Cached for 5 min."""
-        now = time.monotonic()
-        if self.market_meta and (now - self._meta_updated_at) < META_CACHE_TTL:
-            return
-
-        data = await self._post({"type": "meta"})
-        if isinstance(data, dict):
-            self.market_meta = data
-            self._meta_updated_at = now
-
-    # ── Liquidation price fallback ───────────────────────────────
-
-    def _calculate_liq_price(
-        self, side: str, entry_price: float, leverage: float, coin: str
-    ) -> float:
-        mm_rate = self._get_maintenance_margin(coin)
-        if leverage == 0:
-            return 0.0
-        if side == "long":
-            return entry_price * (1 - 1 / leverage + mm_rate / leverage)
-        return entry_price * (1 + 1 / leverage - mm_rate / leverage)
-
-    def _get_maintenance_margin(self, coin: str) -> float:
-        """Look up maintenance margin rate from cached metadata."""
-        universe = self.market_meta.get("universe", [])
-        for asset in universe:
-            if asset.get("name") == coin:
-                return float(asset.get("maintenanceMarginRatio", 0.03))
-        return 0.03  # default 3%
 
     # ── Rate limiter ─────────────────────────────────────────────
 
@@ -527,8 +592,7 @@ class PositionScanner:
         dropped = len(before - self.discovered_addresses)
         # scan() also does this each cycle; do it now so the very next
         # freshness() reflects the pruned set.
-        for addr in [a for a in self._position_cache if a not in self.discovered_addresses]:
-            del self._position_cache[addr]
+        self._forget_untracked()
         return dropped
 
     def add_addresses(self, addresses: list[str]):
