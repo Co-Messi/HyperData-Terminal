@@ -237,7 +237,8 @@ class DataHealthMonitor:
                 "fail" if scanner.is_stale(now) else "pass",
                 f"last cycle {scanner.scan_age_seconds(now):.0f}s ago; oldest displayed "
                 f"position {scanner.oldest_position_age_seconds(now):.0f}s; "
-                f"{len(scanner.discovered_addresses)} addresses tracked, "
+                f"{scanner.tracked_count} addresses tracked "
+                f"({len(scanner.whale_addresses)} from the whale list), "
                 f"{scanner.scan_budget}/cycle",
             ))
 

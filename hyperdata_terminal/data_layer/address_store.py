@@ -34,14 +34,14 @@ LEGACY_JSON = DATA_DIR / "discovered_addresses.json"
 _ADDRESS_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
 
 # Retention cap: keep the most recently seen addresses. The position scanner
-# re-fetches SCAN_ADDRESS_BUDGET (150) addresses per ~45s cycle (15 batches
-# of rate-limited requests plus the 15s scan_interval), so 3,000 addresses
-# is a ~17-minute worst-case full pass; position_scanner derives its
-# staleness threshold (POSITION_STALE_AFTER_SECONDS) from this cap, so the
-# two can never drift apart again. The old 50,000 cap implied an 83-minute
-# pass that nothing reported. Enforced by prune(), not on every write; the
-# hub re-syncs the scanner's in-memory set right after each prune.
-MAX_TRACKED_ADDRESSES = 3_000
+# leaves these wallets SCAN_ADDRESS_BUDGET - WHALE_SCAN_SLOTS (90) requests per
+# ~45s cycle, so 2,000 of them is a ~17-minute worst-case pass;
+# position_scanner derives its staleness threshold
+# (POSITION_STALE_AFTER_SECONDS) from this cap, so the two can never drift
+# apart. Whales are tracked separately (whale_index.py) and do not count
+# against it. Enforced by prune(), not on every write; the hub re-syncs the
+# scanner's in-memory set right after each prune.
+MAX_TRACKED_ADDRESSES = 2_000
 
 
 def is_valid_address(address: object) -> bool:

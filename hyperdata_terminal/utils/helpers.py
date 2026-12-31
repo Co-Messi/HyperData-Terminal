@@ -122,11 +122,13 @@ def source_cooldown_seconds(exc: BaseException) -> float:
 def format_distance_pct(value: float) -> str:
     """Format a distance-to-liquidation that is already a percentage.
 
-    Cross-margined whales routinely sit hundreds of percent from liquidation
-    (or have none at all: inf); past 999% the exact figure is noise, so it is
-    capped instead of printing '+97058.45%'.
+    Cross-margined whales routinely sit hundreds of percent from liquidation;
+    past 999% the exact figure is noise, so it is capped instead of printing
+    '+97058.45%'. inf means there is no liquidation price at all.
     """
-    if value != value or value == float("inf") or value > 999:
+    if value != value or value == float("inf"):
+        return "none"
+    if value > 999:
         return ">999%"
     return f"{value:.2f}%"
 

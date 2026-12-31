@@ -96,7 +96,8 @@ class HubTools:
             "size_usd": _num(p.size_usd, 0),
             "entry_price": _num(p.entry_price, 6),
             "mark_price": _num(p.current_price, 6),
-            "liquidation_price": _num(p.liq_price, 6),
+            # null = Hyperliquid reports no liquidation price (fully backed)
+            "liquidation_price": _num(p.liq_price, 6) if p.has_liq_price else None,
             "distance_to_liquidation_pct": _num(p.distance_pct, 3),
             "leverage": _num(p.leverage, 1),
             "unrealized_pnl_usd": _num(p.unrealized_pnl, 0),

@@ -27,10 +27,13 @@ DEFAULT_DEPTH = 50
 IMBALANCE_DEPTH = 10  # Use top 10 levels for imbalance calculation
 DEFAULT_SYMBOLS = ["BTC", "ETH", "SOL", "DOGE", "XRP", "AVAX", "LINK", "ARB", "WIF", "SUI"]
 
-# Orderbook snapshots are pushed continuously; if we go this long without any
-# l2Book message the feed is considered stale (a half-open socket would
-# otherwise keep serving a frozen book as if it were live).
-STALE_AFTER_SECONDS = 15.0
+# If we go this long without any l2Book message the feed is considered stale (a
+# half-open socket would otherwise keep serving a frozen book as if it were
+# live). Hyperliquid's healthy l2Book feed goes quiet for about 18s between
+# bursts, for every symbol at once and with or without nSigFigs (measured
+# 2026-12-31), so the old 15s threshold turned the header badge to STALE on a
+# working connection.
+STALE_AFTER_SECONDS = 45.0
 
 
 @dataclass
