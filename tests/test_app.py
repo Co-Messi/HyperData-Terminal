@@ -339,6 +339,14 @@ def test_help_shows_a_failing_check_on_a_small_terminal(hub):
     assert "broken_one" in press(make(hub, 80, 24), "?")
 
 
+def test_an_incomplete_whale_list_is_announced(hub):
+    app = make(hub)
+    assert "still downloading" in screen(app)
+    assert "still downloading" in press(app, "2")
+    hub.whale_index.updated_at = time.time()
+    assert "still downloading" not in screen(app) + press(app, "1")
+
+
 def test_sorting(hub):
     hub.positions.positions[5].unrealized_pnl = 9e6
     hub.positions.positions[6].unrealized_pnl = -9e6

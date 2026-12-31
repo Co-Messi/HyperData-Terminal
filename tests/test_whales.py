@@ -147,6 +147,40 @@ async def test_refresh_caches_and_a_restart_loads_it(tmp_path):
     assert restarted.age_seconds() < 60
 
 
+async def test_the_first_download_is_used_as_it_arrives(tmp_path, monkeypatch):
+    monkeypatch.setattr(wi, "FIRST_USE_BYTES", 100_000)
+    got = []
+
+    def track(addresses):
+        got.append(len(addresses))
+        return addresses
+
+    raw = leaderboard([(addr(i), float(i), 0.0) for i in range(1, 3000)])
+    index = wi.WhaleIndex(track, tmp_path / "w.json")
+
+    class Cut(_Resp):                                          # the line drops half way
+        async def iter_chunked(self, n):
+            for i in range(0, len(raw) // 2, 50_000):
+                yield raw[i:i + 50_000]
+            raise TimeoutError
+
+    session = _Session(raw)
+    monkeypatch.setattr(session, "get", lambda url, **kw: Cut(raw))
+    index._session = session
+    with pytest.raises(TimeoutError):
+        await index.refresh()
+    assert len(got) >= 2 and got[-1] > 0 and index.addresses
+    assert not index.complete and not (tmp_path / "w.json").exists()   # partial: never cached, retried
+    assert index.age_seconds() == float("inf")
+
+    index._session = _Session(raw)
+    await index.refresh()
+    assert index.complete
+    got.clear()
+    await index.refresh()                                      # a later refresh swaps once, at the end
+    assert len(got) == 1
+
+
 async def test_a_broken_file_keeps_the_previous_list(tmp_path):
     index = wi.WhaleIndex(lambda a: a, tmp_path / "w.json")
     index._apply([addr(1)], time.time())
@@ -304,6 +338,24 @@ async def test_a_list_arriving_mid_cycle_is_used_at_once(scanner):
     while not scanner.last_full_pass_at:
         await scanner.scan()
     assert scanner.discovered_addresses <= set(scanner.asked)  # nobody was skipped
+
+
+async def test_whales_dropped_from_a_cycle_keep_their_priority(scanner):
+    """The list is replaced several times during the first download. Wallets
+    picked but not sent yet were marked as done and went to the back."""
+    whales = [addr(i) for i in range(300)]
+    scanner.set_whales(whales)
+    fetch = scanner.get_positions_for_address
+
+    async def fetch_and_swap(a):
+        if len(scanner.asked) in (9, 49, 99):
+            scanner.set_whales(list(whales))
+        return await fetch(a)
+
+    scanner.get_positions_for_address = fetch_and_swap
+    await scanner.scan()
+    await scanner.scan()
+    assert scanner.asked == whales                             # each once, none skipped
 
 
 async def test_the_hub_runs_the_index_and_feeds_the_scanner(tmp_path, monkeypatch):

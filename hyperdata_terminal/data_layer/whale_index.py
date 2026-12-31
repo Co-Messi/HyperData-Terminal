@@ -58,7 +58,12 @@ MAX_WHALES = 400
 MIN_ROWS = 1_000
 
 # Generous total (40 MB on a slow line), short enough on silence to give up.
-FETCH_TIMEOUT = aiohttp.ClientTimeout(total=300, connect=10, sock_read=30)
+FETCH_TIMEOUT = aiohttp.ClientTimeout(total=1200, connect=10, sock_read=30)
+
+# On the very first run the list is used while it downloads, from this many
+# bytes on and again at every doubling. The file has the largest accounts near
+# the top: its first 1 MB held 14 of the 20 largest positions (2026-12-31).
+FIRST_USE_BYTES = 512 * 1024
 
 _MARKER = b'"ethAddress"'
 # Longer than any real row. Text without a row boundary is dropped beyond this,
@@ -147,6 +152,11 @@ class WhaleIndex:
         if self._session and not self._session.closed:
             await self._session.close()
 
+    @property
+    def complete(self) -> bool:
+        """False until a whole list has been downloaded or loaded once."""
+        return self.updated_at > 0
+
     def age_seconds(self, now: float | None = None) -> float:
         """Seconds since the list was downloaded (inf if there is none)."""
         if self.updated_at <= 0:
@@ -175,10 +185,15 @@ class WhaleIndex:
     async def refresh(self) -> list[str]:
         """Download the leaderboard and replace the list. Raises on failure."""
         scan = LeaderboardScan()
+        received, use_at = 0, FIRST_USE_BYTES
         async with self._session.get(LEADERBOARD_URL, timeout=FETCH_TIMEOUT) as resp:
             resp.raise_for_status()
             async for chunk in resp.content.iter_chunked(1 << 18):
                 scan.feed(chunk)
+                received += len(chunk)
+                if not self.complete and received >= use_at and scan.rows:
+                    self.addresses = self._on_update(select_whales(scan.rows))
+                    use_at *= 2
         scan.finish()
         if len(scan.rows) < MIN_ROWS:
             raise ValueError(f"only {len(scan.rows)} leaderboard rows recognised")

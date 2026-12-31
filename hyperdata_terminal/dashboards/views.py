@@ -101,7 +101,12 @@ class WhalesView(PositionsView):
         return self.hub.get_whale_positions(min_size_usd=WHALE_MIN_USD)
 
     def summary(self, rows, width):
-        return _long_short_line(rows) if rows else None
+        if not rows:
+            return None
+        line = _long_short_line(rows)
+        if not (self.hub.whale_index.complete or self.hub.demo):
+            line.append("\n  Whale list still downloading: some of the largest positions may be missing", style="yellow")
+        return line
 
 
 class NearLiquidationView(PositionsView):

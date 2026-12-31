@@ -230,6 +230,11 @@ class PositionScanner:
                         addresses, wrapped = self._next_addresses(left)[0], False
                     batch, addresses = addresses[:RATE_LIMIT_PER_SEC], addresses[RATE_LIMIT_PER_SEC:]
                     left -= len(batch)
+                    # Marked when sent, not when picked: a pick can still be
+                    # dropped above, and must then keep its place in the queue.
+                    listed = set(self.whale_addresses)
+                    sent_at = _time.time()
+                    self._whale_requested_at.update((a, sent_at) for a in batch if a in listed)
                     results = await asyncio.gather(
                         *[self.get_positions_for_address(addr) for addr in batch],
                         return_exceptions=True,
@@ -298,8 +303,6 @@ class PositionScanner:
             chosen.update(hot)
             rest = sorted((a for a in known if a not in chosen), key=lambda a: requested[a])
             picks += hot + rest[:room - len(hot)]
-        now = _time.time()
-        requested.update(dict.fromkeys(picks, now))
         return picks
 
     def _next_addresses(self, budget: int) -> tuple[list[str], bool]:
