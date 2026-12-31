@@ -17,8 +17,8 @@ Install: `pipx install hyperdata-terminal` then run `hyperdata`. Or run once wit
 
 ## Commands
 
-- `hyperdata`: interactive dashboard menu
-- `hyperdata heatmap --symbol ETH`, `hyperdata whales`, `hyperdata cvd`, `hyperdata all`: open one dashboard directly
+- `hyperdata`: interactive dashboard; number keys switch views, arrows move, enter opens a wallet, `/` filters by coin
+- `hyperdata heatmap --symbol ETH`, `hyperdata whales`, `hyperdata cvd`, `hyperdata all`: open on one view
 - `hyperdata api --port 8420`: local REST + WebSocket API (loopback by default)
 - `hyperdata paper -s cvd_momentum -s ./my_strategy.py`: paper trade strategies on live data
 - `hyperdata mcp`: MCP server over stdio (install with `pipx install "hyperdata-terminal[mcp]"`; add to Claude Code with `claude mcp add hyperdata -- hyperdata mcp`)
