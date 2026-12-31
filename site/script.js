@@ -172,7 +172,7 @@
   function renderStatic() {
     line('<span class="p">~ %</span> hyperdata');
     line('');
-    line('<span class="a">HYPERDATA</span>  <span class="td d">Hyperliquid trading data terminal  </span><span class="m">v1.0</span>');
+    line('<span class="a">HYPERDATA</span>  <span class="td d">Hyperliquid trading data terminal  </span><span class="m">v1.1</span>');
     line('<span class="m">' + '─'.repeat(46) + '</span>');
     components.forEach(function (c) { line(componentLine(c)); });
     line(progressLine(100));
@@ -210,7 +210,7 @@
     cur.remove();
     line('');
     await sleep(120);
-    line('<span class="a">HYPERDATA</span>  <span class="td d">Hyperliquid trading data terminal  </span><span class="m">v1.0</span>');
+    line('<span class="a">HYPERDATA</span>  <span class="td d">Hyperliquid trading data terminal  </span><span class="m">v1.1</span>');
     await sleep(70);
     line('<span class="m">' + '─'.repeat(46) + '</span>');
     await sleep(160);
