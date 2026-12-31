@@ -370,8 +370,8 @@ class HubWhales:
         age = time.time() - as_of if as_of else 0.0
         age_style = "bold bright_red" if self.hub.positions.is_stale() else "dim"
         age_note = f"[{age_style}]oldest scanned {age:.0f}s ago{' STALE' if age_style != 'dim' else ''}[/]"
-        if self.hub.whale_index.complete is False and self.hub.demo is False:
-            age_note = "[yellow]whale list still downloading[/]"
+        if self.hub.whale_index.notice and not self.hub.demo:
+            age_note += f"  [yellow]{self.hub.whale_index.notice}[/]"
         return Panel(
             Group(summary, table),
             title="[bold bright_cyan]\U0001f40b LARGEST POSITIONS[/]",

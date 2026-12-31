@@ -136,6 +136,8 @@ class WhaleIndex:
         self._cache_path = cache_path or CACHE_PATH
         self.addresses: list[str] = []
         self.updated_at: float = 0.0
+        self._failed = False          # the last download attempt did not finish
+        self._partial_rows = 0        # rows behind the partial list in use
         self._task: asyncio.Task | None = None
         self._session: aiohttp.ClientSession | None = None
 
@@ -157,6 +159,13 @@ class WhaleIndex:
         """False until a whole list has been downloaded or loaded once."""
         return self.updated_at > 0
 
+    @property
+    def notice(self) -> str:
+        """What a user should know about the list; "" when it is whole."""
+        if self.complete:
+            return ""
+        return "whale list unavailable, will retry" if self._failed else "whale list still downloading"
+
     def age_seconds(self, now: float | None = None) -> float:
         """Seconds since the list was downloaded (inf if there is none)."""
         if self.updated_at <= 0:
@@ -165,18 +174,20 @@ class WhaleIndex:
 
     async def _run(self) -> None:
         retry = RETRY_SECONDS
-        if REFRESH_SECONDS <= self.age_seconds() < VERY_OLD_SECONDS:
-            await asyncio.sleep(SCAN_FIRST_SECONDS)
+        if self.age_seconds() < VERY_OLD_SECONDS:
+            await asyncio.sleep(max(SCAN_FIRST_SECONDS, REFRESH_SECONDS - self.age_seconds()))
         while True:
             wait = REFRESH_SECONDS - self.age_seconds()
             if wait > 0:
                 await asyncio.sleep(wait)
+            self._failed = False
             try:
                 await self.refresh()
                 retry = RETRY_SECONDS
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                self._failed = True
                 logger.warning("[whales] leaderboard refresh failed (%r); keeping %d wallets, retrying in %.0f min",
                                exc, len(self.addresses), retry / 60)
                 await asyncio.sleep(retry)
@@ -191,9 +202,11 @@ class WhaleIndex:
             async for chunk in resp.content.iter_chunked(1 << 18):
                 scan.feed(chunk)
                 received += len(chunk)
-                if not self.complete and received >= use_at and scan.rows:
-                    self.addresses = self._on_update(select_whales(scan.rows))
+                if not self.complete and received >= use_at:
                     use_at *= 2
+                    if len(scan.rows) > self._partial_rows:   # a retry starts over: never shrink
+                        self._partial_rows = len(scan.rows)
+                        self.addresses = self._on_update(select_whales(scan.rows))
         scan.finish()
         if len(scan.rows) < MIN_ROWS:
             raise ValueError(f"only {len(scan.rows)} leaderboard rows recognised")

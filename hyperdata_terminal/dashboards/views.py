@@ -104,8 +104,9 @@ class WhalesView(PositionsView):
         if not rows:
             return None
         line = _long_short_line(rows)
-        if not (self.hub.whale_index.complete or self.hub.demo):
-            line.append("\n  Whale list still downloading: some of the largest positions may be missing", style="yellow")
+        if self.hub.whale_index.notice and not self.hub.demo:
+            line.append(f"\n  {self.hub.whale_index.notice.capitalize()}: "
+                        "some of the largest positions may be missing", style="yellow")
         return line
 
 

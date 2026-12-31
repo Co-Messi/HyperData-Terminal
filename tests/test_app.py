@@ -343,6 +343,10 @@ def test_an_incomplete_whale_list_is_announced(hub):
     app = make(hub)
     assert "still downloading" in screen(app)
     assert "still downloading" in press(app, "2")
+    hub.whale_index._failed = True
+    hub.positions.last_scan_at = 1.0                              # stale: both notes must show
+    out = press(app, "1")
+    assert "unavailable" in out and "STALE" in out
     hub.whale_index.updated_at = time.time()
     assert "still downloading" not in screen(app) + press(app, "1")
 
@@ -455,6 +459,10 @@ async def test_run_dashboard_always_stops_the_hub(monkeypatch, ending):
             calls.append("start")
 
         async def stop(self):
+            if os.name != "nt":
+                import signal
+                os.kill(os.getpid(), signal.SIGTERM)          # an impatient second `kill`
+            await asyncio.sleep(0.05)
             calls.append("stop")
 
     async def run(self):

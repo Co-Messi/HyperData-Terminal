@@ -266,14 +266,22 @@ class PositionScanner:
     # ── Which addresses to scan ──────────────────────────────────
 
     def set_whales(self, addresses: list[str]) -> list[str]:
-        """Replace the whale list, keeping known large holders it leaves out.
-        WhaleIndex calls this on every refresh. Returns the resulting list."""
-        new = set(addresses)
-        holders = {a: max((p.size_usd for p in ps), default=0.0)
-                   for a, ps in self._position_cache.items() if a not in new}
-        kept = sorted((a for a, size in holders.items() if size >= WHALE_KEEP_USD),
-                      key=lambda a: -holders[a])[:WHALE_KEEP_MAX]
-        self.whale_addresses = addresses[:MAX_WHALES - len(kept)] + kept
+        """Replace the whale list, keeping the largest known holders whether the
+        new list ranks them high, low or not at all. WhaleIndex calls this on
+        every refresh. Returns the resulting list."""
+        size = {a: max((p.size_usd for p in ps), default=0.0) for a, ps in self._position_cache.items()}
+        holders = sorted((a for a in size if size[a] >= WHALE_KEEP_USD), key=lambda a: -size[a])[:WHALE_KEEP_MAX]
+        ranked = set(addresses)
+        unranked = [a for a in holders if a not in ranked]
+        # Cut the new list from its end, stepping over the holders in it.
+        surplus = len(addresses) + len(unranked) - MAX_WHALES
+        protected, cut = set(holders), set()
+        for a in reversed(addresses):
+            if len(cut) >= surplus:
+                break
+            if a not in protected:
+                cut.add(a)
+        self.whale_addresses = [a for a in addresses if a not in cut] + unranked
         self._whales_changed = True
         listed = set(self.whale_addresses)
         self._whale_requested_at = {a: t for a, t in self._whale_requested_at.items() if a in listed}

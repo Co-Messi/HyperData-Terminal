@@ -173,9 +173,15 @@ async def test_the_first_download_is_used_as_it_arrives(tmp_path, monkeypatch):
     assert not index.complete and not (tmp_path / "w.json").exists()   # partial: never cached, retried
     assert index.age_seconds() == float("inf")
 
+    held = len(index.addresses)
+    got.clear()
+    with pytest.raises(TimeoutError):
+        await index.refresh()                                  # a retry never shrinks what is in use
+    assert got == [] and len(index.addresses) == held
+
     index._session = _Session(raw)
     await index.refresh()
-    assert index.complete
+    assert index.complete and index.notice == ""
     got.clear()
     await index.refresh()                                      # a later refresh swaps once, at the end
     assert len(got) == 1
@@ -220,6 +226,7 @@ async def test_failures_back_off_to_once_a_day(tmp_path, monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         await index._run()
     assert waits[:3] == [900, 1800, 3600] and waits[-1] == wi.REFRESH_SECONDS
+    assert "unavailable" in index.notice                       # not "still downloading" for a day
 
 
 async def test_an_outdated_list_lets_the_scanner_look_first(tmp_path, monkeypatch):
@@ -231,12 +238,13 @@ async def test_an_outdated_list_lets_the_scanner_look_first(tmp_path, monkeypatc
 
     monkeypatch.setattr(wi.asyncio, "sleep", sleep)
     monkeypatch.setattr(index, "refresh", AsyncMock(side_effect=asyncio.CancelledError))
-    for days, expected in ((2, [wi.SCAN_FIRST_SECONDS]), (5, []), (None, [])):
+    almost_a_day = 1 - 5 / 86400
+    for days, expected in ((2, [180]), (almost_a_day, [180]), (5, []), (None, [])):
         waits.clear()
         index.updated_at = time.time() - days * 86400 if days else 0.0
         with pytest.raises(asyncio.CancelledError):
             await index._run()
-        assert waits == expected, days
+        assert waits[:1] == expected, days                    # the fake clock does not advance
 
 
 # ── Scan order ───────────────────────────────────────────────────
@@ -321,6 +329,16 @@ async def test_a_quiet_giant_stays_listed_after_a_refresh(scanner):
     assert giant in result and minnow not in result
     scanner._forget_untracked()
     assert giant in scanner._position_cache
+
+
+async def test_a_giant_ranked_last_is_not_cut_for_smaller_ones(scanner):
+    new = [addr(i) for i in range(100, 100 + wi.MAX_WHALES)]
+    giant, others = new[-4], [addr(i) for i in range(1000, 1060)]
+    scanner._position_cache = {giant: [position(giant, 110e6)], **{a: [position(a, 5.5e6)] for a in others}}
+    result = scanner.set_whales(new)
+    assert giant in result and set(others) <= set(result)
+    assert len(result) == len(set(result)) == wi.MAX_WHALES
+    assert result[:340 - 1] == new[:340 - 1]                   # the top of the ranking is untouched
 
 
 async def test_a_list_arriving_mid_cycle_is_used_at_once(scanner):

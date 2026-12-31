@@ -75,8 +75,8 @@ class HubTools:
             warnings.append("whale/position scan has not returned anything yet (first few seconds)")
         else:
             scan = hub.positions.freshness()
-            if not hub.whale_index.complete:
-                warnings.append("whale list still downloading: some of the largest positions may be missing")
+            if hub.whale_index.notice:
+                warnings.append(f"{hub.whale_index.notice}: some of the largest positions may be missing")
             elif scan["whales_scanned"] < scan["whale_addresses"]:
                 warnings.append(f"first whale scan in progress: {scan['whales_scanned']} of "
                                 f"{scan['whale_addresses']} wallets checked (takes about 2 minutes)")
