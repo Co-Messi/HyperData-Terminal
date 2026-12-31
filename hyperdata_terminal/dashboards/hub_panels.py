@@ -20,6 +20,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
+from hyperdata_terminal.config.settings import MIN_POSITION_SIZE_USD
 from hyperdata_terminal.dashboards.zones import compute_zone_breakdown
 from hyperdata_terminal.data_layer.hub import HyperDataHub
 from hyperdata_terminal.utils.helpers import format_distance_pct as fmt_distance
@@ -76,7 +77,7 @@ class HubLiqWatch:
 
         # The nearest ones whatever their distance: often nothing is within
         # 5%, and that is worth showing as such instead of an empty table.
-        danger = [p for p in all_pos if p.has_liq_price][:20]
+        danger = [p for p in all_pos if p.has_liq_price and p.size_usd >= MIN_POSITION_SIZE_USD][:20]
         table = Table(
             box=box.SIMPLE_HEAVY, border_style="bright_cyan",
             header_style="bold bright_white", expand=True, padding=(0, 0), show_edge=False,
@@ -203,7 +204,7 @@ class HubCVD:
         table.add_column("BUY VOL", style="green", justify="right", min_width=8)
         table.add_column("SELL VOL", style="red", justify="right", min_width=8)
         table.add_column("FLOW", justify="center", min_width=12)
-        table.add_column("SIGNAL", justify="center", min_width=9)
+        table.add_column("SIGNAL", justify="center", min_width=11)
 
         snapshots = engine.get_all_snapshots("BTC")
         for tf in tfs:
@@ -220,7 +221,7 @@ class HubCVD:
             if getattr(snap, "warming_up", False):
                 sig_cell = Text(f"warm {snap.coverage:.0%}", style="dim")
             else:
-                sig_cell = Text(snap.signal[:8], style=SIGNAL_STYLES.get(snap.signal, "white"))
+                sig_cell = Text(snap.signal.replace("_", " ").lower(), style=SIGNAL_STYLES.get(snap.signal, "white"))
             table.add_row(tf, fmt_usd(snap.buy_volume), fmt_usd(snap.sell_volume), bar, sig_cell)
 
         tape = Text()

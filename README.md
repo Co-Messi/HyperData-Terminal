@@ -75,7 +75,7 @@ Add `--no-boot` to skip the start animation. The largest whales show within abou
 |---|---|
 | **All** | The most important panels your terminal has room for. At full size also the HLP vault, smart money ranking, Deribit implied volatility, spot basis and long/short ratios. |
 | **Whales** | The largest open positions among tracked wallets with entry, liquidation price, distance, PnL and leverage. Enter opens the wallet. |
-| **Near liq** | Positions closest to liquidation, with long and short totals within 1%, 2% and 5%. |
+| **Near liq** | Positions of $10K or more closest to liquidation, with long and short totals within 1%, 2% and 5%. |
 | **Heatmap** | USD that gets liquidated at each price level around the current price: longs below, shorts above. Any listed asset. |
 | **Flow** | Buy versus sell aggression for 1m to 4h windows, combined from Hyperliquid and Binance trades and always shown per venue. |
 | **Liqs** | Confirmed liquidations from OKX, Bybit, Binance and Hyperliquid. `e` adds large Hyperliquid trades, clearly marked. |

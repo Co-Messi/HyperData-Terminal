@@ -220,9 +220,19 @@ def test_enter_on_a_coin_opens_its_heatmap(hub):
 
 
 def test_near_liquidation_lists_only_real_liquidation_prices(hub):
+    hub.positions.positions.append(position(300, size=129.0, liq=99.9))   # dust: a real price, but noise
     app = make(hub, view="liq")
     out = screen(app)
     assert "of 61" in out and "kPEPE" not in out
+
+
+def test_overview_tells_strong_bull_from_strong_bear(hub):
+    from hyperdata_terminal.data_layer.orderflow_engine import Trade
+    now = time.time()
+    for i in range(60):
+        hub.orderflow._process_trade(Trade(now - 60 + i, "BTC", "sell", 100.0, 1.0, 100.0), venue="hyperliquid")
+    assert "strong bear" in screen(make(hub, 170, 50))
+    assert "strong bear" in screen(make(hub, 100, 40))
 
 
 def test_sorting(hub):

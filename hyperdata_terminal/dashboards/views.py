@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from rich.console import Group, RenderableType
 from rich.text import Text
 
+from hyperdata_terminal.config.settings import MIN_POSITION_SIZE_USD
 from hyperdata_terminal.dashboards.cvd_dashboard import CVDDashboard
 from hyperdata_terminal.dashboards.liquidation_heatmap import LiquidationHeatmapDashboard
 from hyperdata_terminal.dashboards.liquidation_stream import EXCHANGE_COLORS
@@ -109,7 +110,8 @@ class NearLiquidationView(PositionsView):
     empty = "Scanning positions. This takes a few seconds after start."
 
     def rows(self) -> list:
-        return [p for p in self.hub.positions.positions if p.has_liq_price]
+        return [p for p in self.hub.positions.positions
+                if p.has_liq_price and p.size_usd >= MIN_POSITION_SIZE_USD]
 
     def summary(self, rows, width):
         if not rows:
@@ -122,6 +124,8 @@ class NearLiquidationView(PositionsView):
             line.append(format_usd(zone["short_value"]), style="red")
             line.append("   ")
         line.append("(long / short)", style="dim")
+        if width >= 120:
+            line.append(f"   {format_usd(MIN_POSITION_SIZE_USD)} and up", style="dim")
         return line
 
 

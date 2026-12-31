@@ -27,7 +27,7 @@ LIQ_ZONE_1_PCT = 1.0
 LIQ_ZONE_2_PCT = 2.0
 LIQ_ZONE_5_PCT = 5.0
 LIQ_ZONE_15_PCT = 15.0
-MIN_POSITION_SIZE_USD = 10000
+MIN_POSITION_SIZE_USD = 10_000   # smaller ones are left out of "closest to liquidation" lists
 
 # Rate limiting
 MAX_REQUESTS_PER_SECOND = 10
