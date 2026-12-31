@@ -4,31 +4,27 @@ Liquidation Heatmap Dashboard — text-based visualization of liquidation risk b
 Shows where liquidations are concentrated across price levels for BTC (and other assets).
 Like Coinglass's liquidation heatmap, but in your terminal.
 
-Usage:
-  hyperdata -d heatmap
 """
 from __future__ import annotations
 
-import asyncio
-import logging
+from collections import defaultdict
 from dataclasses import dataclass
 
 from rich import box
-from rich.console import Console
-from rich.live import Live
+from rich.console import Group, RenderableType
 from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
 from hyperdata_terminal.data_layer.position_scanner import PositionScanner, TrackedPosition
-
-logger = logging.getLogger(__name__)
+from hyperdata_terminal.utils.helpers import format_price
 
 # Block characters for heatmap intensity (low → high)
 BLOCKS = " ░▒▓█"
 LONG_STYLE = "bright_red"
 SHORT_STYLE = "bright_green"
 CURRENT_STYLE = "bold bright_yellow"
+LABEL_WIDTH = 8      # "$112.3M "
 
 
 @dataclass
@@ -93,7 +89,7 @@ def compute_heatmap_buckets(
     # Assign positions to buckets based on their liquidation price
     for pos in sym_positions:
         liq = pos.liq_price
-        if liq <= 0 or liq < price_low or liq > price_high:
+        if not pos.has_liq_price or liq < price_low or liq > price_high:
             continue
 
         idx = int((liq - price_low) / bucket_size)
@@ -125,66 +121,43 @@ def _format_usd(value: float) -> str:
         return f"${value / 1_000_000:.1f}M"
     if value >= 1_000:
         return f"${value / 1_000:.0f}K"
-    if value > 0:
-        return f"${value:.0f}"
-    return ""
+    return f"${value:.0f}"
+
+
+def _format_level(price: float, reference: float) -> str:
+    if reference > 1000:
+        return f"${price:,.0f}"
+    if reference > 10:
+        return f"${price:,.1f}"
+    return format_price(price)
 
 
 class LiquidationHeatmapDashboard:
-    """Full-screen multi-asset liquidation heatmap with live updates.
+    """Liquidation heatmap per coin, for the full-screen view and one panel."""
 
-    Displays heatmaps for all assets with tracked positions.
-    Auto-discovers assets from live data — not hardcoded to BTC.
-    """
+    # Shown first, whatever is tracked on other coins.
+    PRIORITY_ASSETS = ("BTC", "ETH", "SOL")
+    RANGE_PCT = 12.0
 
-    # Assets to always show (even with 0 positions) if price exists
-    PRIORITY_ASSETS = ["BTC", "ETH", "SOL"]
-
-    def __init__(
-        self,
-        scanner: PositionScanner | None = None,
-        refresh_rate: int = 5,
-        symbol: str | None = None,
-        n_buckets: int = 30,
-        range_pct: float = 12.0,
-    ):
-        self.console = Console()
+    def __init__(self, scanner: PositionScanner) -> None:
         self.scanner = scanner
-        self.refresh_rate = refresh_rate
-        self.single_symbol = symbol  # None = show all assets
-        self.n_buckets = n_buckets
-        self.range_pct = range_pct
-        self.positions: list[TrackedPosition] = []
-        self.market_prices: dict[str, float] = {}
-        self.cycle = 0
 
-    def _discover_assets(self) -> list[str]:
-        """Find all assets that have tracked positions, plus priority assets."""
-        assets_with_positions = set()
-        for p in self.positions:
-            assets_with_positions.add(p.symbol.upper())
-
-        # Priority assets first, then others sorted by position count
-        result = []
-        for a in self.PRIORITY_ASSETS:
-            if a in assets_with_positions or self.market_prices.get(a, 0) > 0:
-                result.append(a)
-                assets_with_positions.discard(a)
-        for a in sorted(assets_with_positions):
-            result.append(a)
-        return result
-
-    async def update_data(self) -> None:
-        """Fetch latest positions from scanner."""
-        if self.scanner:
-            self.positions = list(self.scanner.positions)
-            self.market_prices = dict(self.scanner.market_prices)
+    def coins(self) -> list[str]:
+        """Coins worth a heatmap: the priority ones, then by tracked USD."""
+        prices = self.scanner.market_prices
+        size: dict[str, float] = defaultdict(float)
+        for p in self.scanner.positions:
+            if p.has_liq_price:
+                size[p.symbol] += p.size_usd
+        first = [a for a in self.PRIORITY_ASSETS if prices.get(a, 0) > 0]
+        rest = sorted((c for c in size if c not in first and prices.get(c, 0) > 0), key=lambda c: -size[c])
+        return first + rest
 
     def _build_asset_heatmap(self, symbol: str, current_price: float, n_buckets: int, bar_width: int = 18) -> Table | None:
         """Build a heatmap table for a single asset."""
         buckets = compute_heatmap_buckets(
-            self.positions, current_price,
-            symbol=symbol, n_buckets=n_buckets, range_pct=self.range_pct,
+            self.scanner.positions, current_price,
+            symbol=symbol, n_buckets=n_buckets, range_pct=self.RANGE_PCT,
         )
         if not buckets or current_price <= 0:
             return None
@@ -201,40 +174,37 @@ class LiquidationHeatmapDashboard:
         # Header with asset name and stats
         header = Text()
         header.append(f"  {symbol} ", style="bold bright_white")
-        header.append(f"${current_price:,.0f}", style=CURRENT_STYLE)
+        header.append(_format_level(current_price, current_price), style=CURRENT_STYLE)
         header.append("  │  ", style="dim")
-        header.append(f"L: {_format_usd(total_long)}({long_count})", style=LONG_STYLE)
+        header.append(f"longs {_format_usd(total_long)} ({long_count})", style=LONG_STYLE)
         header.append("  ", style="dim")
-        header.append(f"S: {_format_usd(total_short)}({short_count})", style=SHORT_STYLE)
+        header.append(f"shorts {_format_usd(total_short)} ({short_count})", style=SHORT_STYLE)
+        peak = max(buckets, key=lambda b: b.total_usd)
+        if peak.total_usd > 0:
+            header.append("  │  ", style="dim")
+            header.append(f"biggest: {_format_usd(peak.total_usd)} at {_format_level(peak.mid, current_price)} "
+                          f"({(peak.mid / current_price - 1) * 100:+.1f}%)", style="bold")
 
         table = Table(
             box=None, show_header=False, padding=(0, 1), expand=True,
             title=header, title_style="",
         )
-        table.add_column("Price", justify="right", width=10)
-        table.add_column("Longs ↓", justify="right", width=bar_width + 6)
+        table.add_column("Price", justify="right", width=11)
+        table.add_column("Longs ↓", justify="right", width=bar_width + LABEL_WIDTH)
         table.add_column("", justify="center", width=2)
-        table.add_column("Shorts ↑", justify="left", width=bar_width + 6)
+        table.add_column("Shorts ↑", justify="left", width=bar_width + LABEL_WIDTH)
 
         for bucket in buckets:
-            is_current = bucket.price_low <= current_price <= bucket.price_high
+            is_current = bucket.price_low <= current_price < bucket.price_high
             price_style = CURRENT_STYLE if is_current else "dim"
 
-            # Price — use appropriate formatting
-            if current_price > 1000:
-                price_str = f"${bucket.mid:,.0f}"
-            elif current_price > 10:
-                price_str = f"${bucket.mid:,.1f}"
-            else:
-                price_str = f"${bucket.mid:.3f}"
+            price_str = _format_level(bucket.mid, current_price)
 
             # Long bar
             long_text = Text()
             if bucket.long_usd > 0:
                 n = max(1, int(bucket.long_usd / max_val * bar_width))
-                label = _format_usd(bucket.long_usd)
-                if label:
-                    long_text.append(f"{label} ", style="dim red")
+                long_text.append(f"{_format_usd(bucket.long_usd)} ", style="dim red")
                 long_text.append("█" * n, style=LONG_STYLE)
 
             marker = Text("◄►", style=CURRENT_STYLE) if is_current else Text("│", style="dim")
@@ -244,69 +214,44 @@ class LiquidationHeatmapDashboard:
             if bucket.short_usd > 0:
                 n = max(1, int(bucket.short_usd / max_val * bar_width))
                 short_text.append("█" * n, style=SHORT_STYLE)
-                label = _format_usd(bucket.short_usd)
-                if label:
-                    short_text.append(f" {label}", style="dim green")
+                short_text.append(f" {_format_usd(bucket.short_usd)}", style="dim green")
 
             table.add_row(Text(price_str, style=price_style), long_text, marker, short_text)
 
         return table
 
-    def build_heatmap(self) -> Panel:
-        """Build multi-asset heatmap visualization."""
-        from rich.console import Group
+    def render(self, width: int, height: int, coin: str = "") -> RenderableType:
+        """Fill the given space: one coin in detail, or as many as fit."""
+        coins = self.coins()
+        if coin:
+            coins = [c for c in coins if c.upper() == coin.upper()]
+            if not coins:
+                return Text(f"\n  No tracked positions on {coin.upper()} yet. Use ←→ for the coins that have some.",
+                            style="yellow")
+        if not coins:
+            return Text("\n  Scanning positions. This takes a few seconds after start.", style="yellow")
 
-        assets = [self.single_symbol] if self.single_symbol else self._discover_assets()
-
-        if not assets:
-            return Panel(
-                Text("Waiting for position data...", style="dim"),
-                title="Liquidation Heatmap",
-                border_style="bright_cyan",
-            )
-
-        sections: list = []
-        for symbol in assets[:6]:  # Max 6 assets to fit terminal
-            price = self.market_prices.get(symbol, 0.0)
-            if price <= 0:
-                continue
-
-            # Fewer buckets per asset when showing multiple
-            n = self.n_buckets if self.single_symbol else max(10, self.n_buckets // len(assets))
-            table = self._build_asset_heatmap(symbol, price, n_buckets=n)
-            if table:
-                sections.append(table)
-                sections.append(Text(""))  # spacer
-
-        if not sections:
-            return Panel(
-                Text("Waiting for position data...", style="dim"),
-                title="Liquidation Heatmap",
-                border_style="bright_cyan",
-            )
-
-        asset_label = assets[0] if self.single_symbol else f"{len(assets)} assets"
-        return Panel(
-            Group(*sections),
-            title=f"[bold bright_cyan]Liquidation Heatmap — {asset_label}[/]",
-            subtitle=f"[dim]Live from Hyperliquid │ ◄Red=Long risk  Green=Short risk► │ Cycle {self.cycle}[/]",
-            border_style="bright_cyan",
-            box=box.DOUBLE_EDGE,
-            padding=(1, 1),
-        )
+        # Each coin needs its title, at least 9 price levels and a spacer.
+        shown = coins[:max(1, min(3, height // 12))]
+        # An odd number of levels puts the current price inside the middle one.
+        levels = max(5, height // len(shown) - 2) // 2 * 2 - 1
+        bar_width = max(4, (width - 11 - 2 - 8) // 2 - LABEL_WIDTH)
+        sections: list[RenderableType] = []
+        for c in shown:
+            table = self._build_asset_heatmap(c, self.scanner.market_prices[c], levels, bar_width)
+            sections.append(table or Text(f"  {c}: no tracked positions", style="dim"))
+            sections.append(Text(""))
+        return Group(*sections[:-1])
 
     def build_compact(self) -> Panel:
-        """Compact version for combined dashboard — shows top 3 assets."""
-        assets = [self.single_symbol] if self.single_symbol else self._discover_assets()[:3]
+        """The panel in the combined view: top 3 coins, as far as they fit."""
         lines = Text()
 
-        for symbol in assets:
-            price = self.market_prices.get(symbol, 0.0)
-            if price <= 0:
-                continue
+        for symbol in self.coins()[:3]:
+            price = self.scanner.market_prices[symbol]
 
             buckets = compute_heatmap_buckets(
-                self.positions, price, symbol=symbol, n_buckets=8, range_pct=8.0,
+                self.scanner.positions, price, symbol=symbol, n_buckets=9, range_pct=8.0,
             )
             if not buckets:
                 continue
@@ -316,7 +261,7 @@ class LiquidationHeatmapDashboard:
 
             lines.append(f" {symbol} ${price:,.0f}\n", style="bold bright_white")
             for bucket in buckets:
-                is_current = bucket.price_low <= price <= bucket.price_high
+                is_current = bucket.price_low <= price < bucket.price_high
                 style = CURRENT_STYLE if is_current else "dim"
 
                 if price > 1000:
@@ -344,20 +289,3 @@ class LiquidationHeatmapDashboard:
             border_style="bright_cyan",
             box=box.ROUNDED,
         )
-
-    async def run(self) -> None:
-        """Main loop — full-screen heatmap with live updates."""
-        with Live(
-            self.build_heatmap(),
-            console=self.console,
-            refresh_per_second=2,
-            screen=True,
-        ) as live:
-            try:
-                while True:
-                    self.cycle += 1
-                    await self.update_data()
-                    live.update(self.build_heatmap())
-                    await asyncio.sleep(self.refresh_rate)
-            except KeyboardInterrupt:
-                pass

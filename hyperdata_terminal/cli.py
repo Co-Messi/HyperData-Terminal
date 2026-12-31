@@ -1,6 +1,6 @@
 """The ``hyperdata`` command.
 
-    hyperdata                      interactive dashboard menu
+    hyperdata                      interactive dashboard (number keys switch views)
     hyperdata heatmap [--symbol]   open one dashboard directly (liq, stream,
                                    heatmap, cvd, market, whales, all)
     hyperdata api [--port]         headless REST + WebSocket API
@@ -28,7 +28,7 @@ from hyperdata_terminal import __version__
 # variable works from a .env file too.
 
 DASHBOARD_HELP = {
-    "liq": "BTC positions closest to liquidation",
+    "liq": "positions closest to liquidation",
     "stream": "multi-exchange liquidation feed",
     "heatmap": "price levels where liquidations cluster",
     "cvd": "cumulative volume delta and order flow signals",
@@ -109,8 +109,8 @@ def build_parser() -> argparse.ArgumentParser:
         # SUPPRESS so a flag given before the subcommand is not reset by the subparser's default.
         p.add_argument("--no-boot", action="store_true", default=argparse.SUPPRESS, help="skip the boot animation")
         p.add_argument("--api-port", type=int, default=argparse.SUPPRESS, help="also serve the REST API")
-        if key in ("cvd", "heatmap"):
-            p.add_argument("--symbol", "-s", default=None, help="asset to follow (default BTC)")
+        if key != "all":
+            p.add_argument("--symbol", "-s", default=None, help="show only this coin")
 
     api = sub.add_parser("api", help="run the headless REST + WebSocket API")
     api.add_argument(
@@ -224,22 +224,19 @@ def main(argv: list[str] | None = None) -> None:
     command = args.command
 
     try:
-        if command is None:
-            from hyperdata_terminal.terminal import run_interactive
+        if command is None or getattr(args, "dashboard", None):
+            from hyperdata_terminal.terminal import run_dashboard
 
-            asyncio.run(run_interactive(api_port=_api_port(args), boot=boot))
-        elif getattr(args, "dashboard", None):
-            from hyperdata_terminal.terminal import run_single
-
+            view = getattr(args, "dashboard", None) or "all"
             symbol = (getattr(args, "symbol", None) or "").strip().upper() or None
-            if symbol and args.dashboard == "cvd":
+            if symbol and view == "cvd":
                 from hyperdata_terminal.config.settings import DEFAULT_SYMBOLS
 
                 if symbol not in DEFAULT_SYMBOLS:
                     print(f"hyperdata: order flow is streamed for {', '.join(DEFAULT_SYMBOLS)}; "
                           f"{symbol} is not one of them", file=sys.stderr)
                     sys.exit(2)
-            asyncio.run(run_single(args.dashboard, symbol=symbol, api_port=_api_port(args), boot=boot))
+            asyncio.run(run_dashboard(view, symbol=symbol, api_port=_api_port(args), boot=boot))
         elif command == "api":
             sys.exit(asyncio.run(_run_api(args.port or _api_port(args) or 8420)))
         elif command == "paper":

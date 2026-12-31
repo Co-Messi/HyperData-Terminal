@@ -8,23 +8,23 @@ from datetime import datetime, timezone
 from rich import box
 from rich.console import Console
 from rich.panel import Panel
-from rich.table import Table
 from rich.text import Text
 
 from hyperdata_terminal.data_layer.hub import HyperDataHub
 
 DASHBOARD_INFO = {
-    "liq":     {"name": "Liquidation Watch",   "desc": "BTC positions closest to liquidation",     "color": "bright_cyan"},
+    "liq":     {"name": "Liquidation Watch",   "desc": "Positions closest to liquidation",         "color": "bright_cyan"},
     "stream":  {"name": "Liquidation Stream",  "desc": "Multi-exchange liquidation feed",          "color": "bright_cyan"},
     "heatmap": {"name": "Liquidation Heatmap", "desc": "Price-level liquidation risk visualization","color": "bright_red"},
-    "cvd":     {"name": "CVD Order Flow",      "desc": "BTC cumulative volume delta & signals",    "color": "bright_green"},
+    "cvd":     {"name": "CVD Order Flow",      "desc": "Cumulative volume delta and signals",       "color": "bright_green"},
     "market":  {"name": "Market Overview",     "desc": "Funding rates, OI, prices for all assets", "color": "bright_magenta"},
     "whale":   {"name": "Whale Tracker",       "desc": "Largest open positions on Hyperliquid",    "color": "bright_cyan"},
 }
 
 
 async def print_boot_sequence(console: Console, mode: str, dashboards: list[str], hub: HyperDataHub) -> None:
-    """Institutional-grade boot sequence with animated component initialization."""
+    """Start the hub, with an animation while its first data comes in."""
+    await hub.start()
     now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     bar_width = 50
 
@@ -108,24 +108,3 @@ async def print_boot_sequence(console: Console, mode: str, dashboards: list[str]
         console.print(f"  [bright_cyan]Starting hub:[/]  [bright_green]{filled}[/][dim]{empty}[/]  [bold bright_white]{pct}%[/]")
         await asyncio.sleep(0.02)
 
-    await hub.start()
-    await asyncio.sleep(1.5)
-
-    console.print()
-    console.print("  [bold bright_green]\u2588\u2588 ALL SYSTEMS ONLINE \u2588\u2588[/]  [dim]Press Ctrl+C to exit[/]")
-    console.print()
-    await asyncio.sleep(1)
-
-
-def list_dashboards(console: Console) -> None:
-    table = Table(
-        title="\U0001f4cb Available Dashboards", title_style="bold bright_cyan",
-        box=box.HEAVY_EDGE, border_style="bright_cyan", header_style="bold bright_white",
-    )
-    table.add_column("KEY", style="bold bright_yellow", justify="center", min_width=8)
-    table.add_column("NAME", style="bold bright_white", min_width=20)
-    table.add_column("DESCRIPTION", style="dim bright_white", min_width=40)
-    for key, info in DASHBOARD_INFO.items():
-        table.add_row(key, info["name"], info["desc"])
-    console.print(table)
-    console.print("\n[dim]Usage: python run_dashboard.py -d <KEY>[/]")

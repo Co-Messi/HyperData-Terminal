@@ -20,6 +20,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
+from hyperdata_terminal.dashboards.zones import compute_zone_breakdown
 from hyperdata_terminal.data_layer.hub import HyperDataHub
 from hyperdata_terminal.utils.helpers import format_distance_pct as fmt_distance
 from hyperdata_terminal.utils.helpers import format_pct as fmt_pct
@@ -50,40 +51,35 @@ def _confidence_text(confidence: float, prefix: str = "") -> Text:
 
 
 class HubLiqWatch:
-    """Liquidation Watch — shows ALL positions near liquidation."""
+    """Liquidation Watch — the tracked positions closest to liquidation."""
 
     def __init__(self, hub: HyperDataHub):
         self.hub = hub
-        self.cycle = 0
 
     def build_compact(self) -> Panel:
-        from hyperdata_terminal.dashboards.liquidation_watch import compute_zone_breakdown
-
         all_pos = self.hub.get_all_positions_sorted()
-        btc_price = self.hub.get_btc_price()
-        mode = self.hub.status.mode.upper()
 
         if not all_pos:
             return Panel(
                 Text("  Scanning positions...", style="dim bright_yellow"),
-                title=f"[bold bright_cyan]\U0001f525 LIQUIDATION WATCH ({mode})[/]",
+                title="[bold bright_cyan]\U0001f525 CLOSEST TO LIQUIDATION[/]",
                 border_style="bright_cyan", box=box.ROUNDED, padding=(0, 1),
             )
 
         zones = compute_zone_breakdown(all_pos)
         zone_lines = Text()
         for z in zones:
-            zone_lines.append(f" {z['label']:<12}", style=z["style"])
-            zone_lines.append(f" L:{z['long_count']:>3} ", style="bright_green")
-            zone_lines.append(f"{fmt_usd(z['long_value']):>8}", style="green")
-            zone_lines.append(f"  S:{z['short_count']:>3} ", style="bright_red")
-            zone_lines.append(f"{fmt_usd(z['short_value']):>8}", style="red")
-            zone_lines.append(f"  T:{fmt_usd(z['total_value']):>8}\n", style="bold bright_yellow")
+            zone_lines.append(f" {z['label']:<4}", style=z["style"])
+            zone_lines.append(f"L {z['long_count']:>3} {fmt_usd(z['long_value']):>9}", style="green")
+            zone_lines.append(f"  S {z['short_count']:>3} {fmt_usd(z['short_value']):>9}\n", style="red")
+        zone_lines.rstrip()
 
-        danger = [p for p in all_pos if p.distance_pct < 5.0][:15]
+        # The nearest ones whatever their distance: often nothing is within
+        # 5%, and that is worth showing as such instead of an empty table.
+        danger = [p for p in all_pos if p.has_liq_price][:20]
         table = Table(
             box=box.SIMPLE_HEAVY, border_style="bright_cyan",
-            header_style="bold bright_white", expand=True, padding=(0, 0),
+            header_style="bold bright_white", expand=True, padding=(0, 0), show_edge=False,
         )
         table.add_column("L/S", justify="center", width=3)
         table.add_column("SYM", style="bright_white", justify="center", width=5)
@@ -104,11 +100,9 @@ class HubLiqWatch:
                 f"{pos.leverage:.0f}x",
             )
 
-        now_str = datetime.now(timezone.utc).strftime("%H:%M:%S")
         return Panel(
             Group(zone_lines, table),
-            title=f"[bold bright_cyan]\U0001f525 LIQ WATCH  BTC:{fmt_price(btc_price)}  {self.hub.status.tracked_positions} tracked[/]",
-            subtitle=f"[dim]{now_str}  #{self.cycle}[/]",
+            title="[bold bright_cyan]\U0001f525 CLOSEST TO LIQUIDATION[/]",
             border_style="bright_cyan", box=box.ROUNDED, padding=(0, 1),
         )
 
@@ -118,7 +112,6 @@ class HubLiqStream:
 
     def __init__(self, hub: HyperDataHub):
         self.hub = hub
-        self.cycle = 0
 
     def build_compact(self) -> Panel:
         from hyperdata_terminal.dashboards.liquidation_stream import EXCHANGE_COLORS, SIDE_LONG, SIDE_SHORT
@@ -169,12 +162,9 @@ class HubLiqStream:
         if not recent:
             lines.append("  Waiting for confirmed liquidations...\n", style="dim")
 
-        now_str = datetime.now(timezone.utc).strftime("%H:%M:%S")
-        total = self.hub.status.total_liquidations
         return Panel(
-            Group(ex_line, Text(""), summary, Text(""), lines),
-            title=f"[bold bright_cyan]\U0001f4a5 LIQUIDATIONS  {total} total  {fmt_usd(stats_1h['total_volume_usd'])}/1h[/]",
-            subtitle=f"[dim]{now_str}  #{self.cycle}[/]",
+            Group(ex_line, summary, lines),
+            title=f"[bold bright_cyan]\U0001f4a5 LIQUIDATIONS  {stats_1h['total_count']}, {fmt_usd(stats_1h['total_volume_usd'])} in 1h[/]",
             border_style="bright_cyan", box=box.ROUNDED, padding=(0, 1),
         )
 
@@ -184,7 +174,6 @@ class HubCVD:
 
     def __init__(self, hub: HyperDataHub):
         self.hub = hub
-        self.cycle = 0
 
     def build_compact(self) -> Panel:
         from hyperdata_terminal.dashboards.cvd_dashboard import SIGNAL_STYLES, venue_cvd_text
@@ -195,26 +184,20 @@ class HubCVD:
 
         info = Text()
         for sym in symbols:
-            tps = engine.get_trades_per_second(sym)
             agg = engine.display_signal(sym)
             agg_style = SIGNAL_STYLES.get(agg, "white")
-            price_val = 0.0
-            asset = self.hub.market.assets.get(sym)
-            if asset:
-                price_val = asset.price
             info.append(f" {sym}", style="bold bright_white")
-            if price_val > 0:
-                info.append(f" ${price_val:,.2f}" if price_val >= 1 else f" ${price_val:.6f}", style="bright_white")
             info.append(" ")
             # Combined CVD with per-venue attribution (C3) — a silent venue
             # is named here instead of hiding inside the sum.
             info.append_text(venue_cvd_text(engine, sym, compact=True))
-            info.append(f" {tps:.1f}t/s", style="dim")
-            info.append(f" {agg}\n", style=agg_style)
+            if agg != "WARMING_UP":     # the table below shows warmup per timeframe
+                info.append(f" {agg.replace('_', ' ').lower()}", style=agg_style)
+            info.append("\n")
 
         table = Table(
             box=box.SIMPLE_HEAVY, border_style="bright_green",
-            header_style="bold bright_white", expand=True, padding=(0, 0),
+            header_style="bold bright_white", expand=True, padding=(0, 0), show_edge=False,
         )
         table.add_column("TF", style="bold cyan", justify="center", width=3)
         table.add_column("BUY VOL", style="green", justify="right", min_width=8)
@@ -243,20 +226,19 @@ class HubCVD:
         tape = Text()
         recent = list(engine.recent_trades.get("BTC", []))[-10:]
         recent.reverse()
+        tape.append("\n")
         for t in recent:
             s = "bold green" if t.side == "buy" else "bold red"
-            ts = datetime.fromtimestamp(t.timestamp).strftime("%H:%M:%S")
+            ts = datetime.fromtimestamp(t.timestamp, tz=timezone.utc).strftime("%H:%M:%S")
             tape.append(f" {'BUY ' if t.side == 'buy' else 'SELL'}", style=s)
             tape.append(f" {ts} ${t.size_usd:,.0f}\n", style="dim")
 
         if not recent:
             tape.append("  Waiting for trades...\n", style="dim")
 
-        now_str = datetime.now(timezone.utc).strftime("%H:%M:%S")
         return Panel(
-            Group(info, table, Text(""), tape),
-            title=f"[bold bright_green]\U0001f4c8 ORDER FLOW  {self.hub.status.total_trades_processed:,} trades[/]",
-            subtitle=f"[dim]{now_str}  #{self.cycle}[/]",
+            Group(info, table, tape),
+            title=f"[bold bright_green]\U0001f4c8 ORDER FLOW  BTC, {self.hub.status.total_trades_processed:,} trades in all[/]",
             border_style="bright_green", box=box.ROUNDED, padding=(0, 1),
         )
 
@@ -266,7 +248,6 @@ class HubMarket:
 
     def __init__(self, hub: HyperDataHub):
         self.hub = hub
-        self.cycle = 0
 
     def build_compact(self) -> Panel:
         assets = self.hub.get_all_assets()[:20]
@@ -287,39 +268,28 @@ class HubMarket:
         summary.append(f"  Vol:{fmt_usd(total_vol)}", style="bright_white")
         summary.append(f"  {green}", style="bright_green")
         summary.append("/", style="dim")
-        summary.append(f"{red}\n", style="bright_red")
+        summary.append(f"{red}", style="bright_red")
 
         table = Table(
             box=box.SIMPLE_HEAVY, border_style="bright_magenta",
-            header_style="bold bright_white", expand=True, padding=(0, 0),
+            header_style="bold bright_white", expand=True, padding=(0, 0), show_edge=False,
         )
-        # Compact: funding as an annualized %, no rank column; the hourly rate
-        # ("+0.0013%") overflowed the panel and truncated PREM and OI.
+        # Compact: funding as an annualized %. The Market view has the rest.
         table.add_column("SYM", style="bold bright_white", justify="center", width=5)
         table.add_column("PRICE", justify="right", min_width=8)
         table.add_column("CHG", justify="right", min_width=6)
         table.add_column("FUND/Y", justify="right", min_width=6)
-        table.add_column("PREM", justify="right", min_width=6)
         table.add_column("OI", justify="right", min_width=6)
 
         for a in assets:
             chg_style = "bright_green" if a.price_change_24h_pct >= 0 else "bright_red"
             fund_style = "bright_green" if a.funding_rate >= 0 else "bright_red"
-            prem = getattr(a, "premium_pct", 0.0)
-            if abs(prem) > 0.5:
-                prem_style = "bold bright_red"
-            elif abs(prem) > 0.2:
-                prem_style = "bright_yellow"
-            else:
-                prem_style = "dim"
-            prem_str = f"{prem:+.2f}%" if prem != 0.0 else "--"
             # Whole dollars above $1K: "$82,217.00" overflowed the column at 160 cols.
-            price_str = f"${a.price:,.0f}" if a.price >= 1000 else fmt_price(a.price)
+            price_str = f"${a.price:,.0f}" if a.price >= 1000 else f"${a.price:.4g}"
             table.add_row(
                 Text(a.symbol), price_str,
                 Text(fmt_pct(a.price_change_24h_pct), style=chg_style),
                 Text(f"{a.funding_rate * 8760 * 100:+.0f}%", style=fund_style),
-                Text(prem_str, style=prem_style),
                 fmt_usd(a.open_interest),
             )
 
@@ -333,12 +303,10 @@ class HubMarket:
                 alerts.append(f" {a.symbol:<6}", style=style)
                 alerts.append(f" {ann:+.0f}%/yr\n", style=style)
 
-        now_str = datetime.now(timezone.utc).strftime("%H:%M:%S")
         content = Group(summary, table, alerts) if extreme else Group(summary, table)
         return Panel(
             content,
             title=f"[bold bright_magenta]\U0001f4ca MARKET ({len(self.hub.market.assets)} assets)[/]",
-            subtitle=f"[dim]{now_str}  #{self.cycle}[/]",
             border_style="bright_magenta", box=box.ROUNDED, padding=(0, 1),
         )
 
@@ -348,10 +316,9 @@ class HubWhales:
 
     def __init__(self, hub: HyperDataHub):
         self.hub = hub
-        self.cycle = 0
 
     def build_compact(self) -> Panel:
-        whales = self.hub.get_whale_positions(min_size_usd=50_000)[:15]
+        whales = self.hub.get_whale_positions(min_size_usd=50_000)[:20]
         if not whales:
             return Panel(
                 Text("  Scanning...", style="dim"),
@@ -364,15 +331,15 @@ class HubWhales:
         longs = sum(1 for p in whales if p.side == "long")
         shorts = len(whales) - longs
         summary = Text()
-        summary.append(f" Total:{fmt_usd(total_val)}", style="bold bright_yellow")
+        summary.append(f" Top {len(whales)}: {fmt_usd(total_val)}", style="bold bright_yellow")
         summary.append(f"  L:{longs}", style="bright_green")
         summary.append(f" S:{shorts}", style="bright_red")
         pnl_style = "bright_green" if total_pnl >= 0 else "bright_red"
-        summary.append(f"  PnL:{'+'if total_pnl>=0 else ''}{fmt_usd(total_pnl)}\n", style=pnl_style)
+        summary.append(f"  PnL:{'+'if total_pnl>=0 else ''}{fmt_usd(total_pnl)}", style=pnl_style)
 
         table = Table(
             box=box.SIMPLE_HEAVY, border_style="bright_cyan",
-            header_style="bold bright_white", expand=True, padding=(0, 0),
+            header_style="bold bright_white", expand=True, padding=(0, 0), show_edge=False,
         )
         table.add_column("L/S", justify="center", width=3)
         table.add_column("SYM", style="bright_white", justify="center", width=5)
@@ -395,83 +362,16 @@ class HubWhales:
                 f"{p.leverage:.0f}x",
             )
 
-        now_str = datetime.now(timezone.utc).strftime("%H:%M:%S")
         # H4: say how old the displayed scan is; red once it is stale.
-        age = self.hub.positions.oldest_position_age_seconds()
+        as_of = self.hub.positions.as_of(whales)
+        age = time.time() - as_of if as_of else 0.0
         age_style = "bold bright_red" if self.hub.positions.is_stale() else "dim"
-        age_note = f"[{age_style}]scan {age:.0f}s ago{' STALE' if age_style != 'dim' else ''}[/]"
+        age_note = f"[{age_style}]oldest scanned {age:.0f}s ago{' STALE' if age_style != 'dim' else ''}[/]"
         return Panel(
             Group(summary, table),
-            title=f"[bold bright_cyan]\U0001f40b WHALES  {len(whales)} positions  {fmt_usd(total_val)}[/]",
-            subtitle=f"{age_note}  [dim]{now_str}  #{self.cycle}[/]",
+            title="[bold bright_cyan]\U0001f40b LARGEST POSITIONS[/]",
+            subtitle=age_note,
             border_style="bright_cyan", box=box.ROUNDED, padding=(0, 1),
-        )
-
-
-class HubStatusPanel:
-    """System status panel showing hub health."""
-
-    def __init__(self, hub: HyperDataHub):
-        self.hub = hub
-
-    def build(self) -> Panel:
-        s = self.hub.status
-        uptime = int(s.uptime_seconds)
-        h, m, sec = uptime // 3600, (uptime % 3600) // 60, uptime % 60
-
-        lines = Text()
-        lines.append("  MODE: ", style="dim")
-        mode_style = "bold bright_green" if s.mode == "demo" else "bold bright_red"
-        lines.append(f"{s.mode.upper()}\n", style=mode_style)
-        lines.append(f"  UPTIME: {h:02d}:{m:02d}:{sec:02d}\n", style="bright_white")
-        lines.append(f"  POSITION SCANS: {s.scan_cycle}\n", style="bright_white")
-
-        lines.append("\n  COMPONENTS:\n", style="bold bright_cyan")
-        components = [
-            ("Liquidations", s.liquidation_feed, s.total_liquidations),
-            ("Order Flow", s.orderflow_engine, s.total_trades_processed),
-            ("Positions", s.position_scanner, s.tracked_positions),
-            ("Market Data", s.market_data, s.tracked_assets),
-            ("HLP Tracker", s.hlp_status, s.hlp_positions),
-        ]
-        # New data layer components
-        fr_total = s.funding_rate_symbols_binance + s.funding_rate_symbols_bybit
-        new_components = [
-            ("Funding Rates", "ready" if fr_total > 0 else "offline", fr_total),
-            ("L/S Ratios", "ready" if s.lsr_btc_ratio > 0 else "offline", 0),
-            ("Orderbook", "ready" if s.orderbook_symbols > 0 else "offline", s.orderbook_symbols),
-            ("Deribit IV", "ready" if s.deribit_btc_iv > 0 else "offline", 0),
-            ("Spot/Basis", "ready" if s.spot_btc_basis_pct != 0 else "offline", 0),
-        ]
-        components.extend(new_components)
-        for name, status, count in components:
-            if status in ("connected", "demo", "ready"):
-                icon, style = "\U0001f7e2", "bright_green"
-            elif status in ("reconnecting", "connecting", "starting", "partial"):
-                # Yellow = not (yet) fully delivering: still connecting, or
-                # (order flow) one venue is missing.
-                icon, style = "\U0001f7e1", "yellow"
-            else:
-                icon, style = "\U0001f534", "red"
-            lines.append(f"  {icon} {name:<16}", style=style)
-            lines.append(f" {count:>6,} ", style="bright_white")
-            if status not in ("connected", "demo", "ready"):
-                lines.append(f"{status}\n", style=style)
-            else:
-                lines.append("\n")
-
-        lines.append("\n  ALERTS:\n", style="bold bright_cyan")
-        lines.append(f"  Sent: {self.hub.alerts.alerts_sent}\n", style="bright_white")
-        enabled = self.hub.alerts.enabled
-        lines.append(
-            f"  Enabled: {'YES' if enabled else 'NO'}\n",
-            style="bright_green" if enabled else "dim",
-        )
-
-        return Panel(
-            lines,
-            title="[bold bright_yellow]\u2699 SYSTEM[/]",
-            border_style="bright_yellow", box=box.ROUNDED, padding=(0, 1),
         )
 
 
@@ -480,11 +380,8 @@ class HubSmartMoney:
 
     def __init__(self, hub: HyperDataHub):
         self.hub = hub
-        self.cycle = 0
 
     def build_compact(self) -> Panel:
-        from datetime import datetime, timezone
-
         sm_stats = self.hub.smart_money.get_stats()
         smart = self.hub.get_smart_money(5)
         dumb = self.hub.get_dumb_money(3)
@@ -510,7 +407,7 @@ class HubSmartMoney:
         # on recent fills; low confidence means "too few trades to trust".
         smart_table = Table(
             box=box.SIMPLE_HEAVY, border_style="bright_green",
-            header_style="bold bright_white", expand=True, padding=(0, 0),
+            header_style="bold bright_white", expand=True, padding=(0, 0), show_edge=False,
         )
         smart_table.add_column("#", style="dim", width=3)
         smart_table.add_column("WIN%", justify="right", min_width=5)
@@ -538,7 +435,7 @@ class HubSmartMoney:
         # ── Dumb money table ──
         dumb_table = Table(
             box=box.SIMPLE_HEAVY, border_style="bright_red",
-            header_style="bold bright_white", expand=True, padding=(0, 0),
+            header_style="bold bright_white", expand=True, padding=(0, 0), show_edge=False,
         )
         dumb_table.add_column("#", style="dim", width=3)
         dumb_table.add_column("WIN%", justify="right", min_width=5)
@@ -586,19 +483,17 @@ class HubSmartMoney:
         else:
             signal_lines.append("  Waiting for signals...\n", style="dim")
 
-        now_str = datetime.now(timezone.utc).strftime("%H:%M:%S")
 
         smart_label = Text()
-        smart_label.append(" TOP SMART MONEY\n", style="bold bright_green")
+        smart_label.append(" TOP SMART MONEY", style="bold bright_green")
         dumb_label = Text()
-        dumb_label.append(" BOTTOM DUMB MONEY\n", style="bold bright_red")
+        dumb_label.append(" BOTTOM DUMB MONEY", style="bold bright_red")
         signal_label = Text()
         signal_label.append(" SIGNALS\n", style="bold bright_cyan")
 
         return Panel(
             Group(stats_line, smart_label, smart_table, Text(""), dumb_label, dumb_table, Text(""), signal_label, signal_lines),
             title=f"[bold bright_yellow]\U0001f9e0 SMART MONEY  {sm_stats['smart_wallets']} smart / {sm_stats['dumb_wallets']} dumb[/]",
-            subtitle=f"[dim]{now_str}  #{self.cycle}[/]",
             border_style="bright_yellow", box=box.ROUNDED, padding=(0, 1),
         )
 
@@ -608,7 +503,6 @@ class HubHLP:
 
     def __init__(self, hub: HyperDataHub):
         self.hub = hub
-        self.cycle = 0
 
     def build_compact(self) -> Panel:
         stats = self.hub.hlp.get_stats()
@@ -676,7 +570,7 @@ class HubHLP:
         top_pos = self.hub.hlp.get_top_positions(5)
         pos_table = Table(
             box=box.SIMPLE_HEAVY, border_style="bright_magenta",
-            header_style="bold bright_white", expand=True, padding=(0, 0),
+            header_style="bold bright_white", expand=True, padding=(0, 0), show_edge=False,
         )
         pos_table.add_column("L/S", justify="center", width=3)
         pos_table.add_column("SYM", style="bright_white", justify="center", width=5)
@@ -726,7 +620,6 @@ class HubHLP:
         footer.append(f"  Fills:{stats['total_trades']}", style="dim")
         footer.append(f"  Absorbed 24h:{absorbed_24h}", style="bright_yellow")
 
-        now_str = datetime.now(timezone.utc).strftime("%H:%M:%S")
 
         elements = [header, delta_line]
         if len(history) >= 2:
@@ -736,7 +629,6 @@ class HubHLP:
         return Panel(
             Group(*elements),
             title=f"[bold bright_magenta]HLP VAULT  {fmt_usd(stats['account_value'])} AUM  {stats['num_positions']} pos[/]",
-            subtitle=f"[dim]{now_str}  #{self.cycle}[/]",
             border_style="bright_magenta", box=box.ROUNDED, padding=(0, 1),
         )
 
@@ -746,13 +638,12 @@ class HubMarketIntel:
 
     def __init__(self, hub: HyperDataHub):
         self.hub = hub
-        self.cycle = 0
 
     def build_compact(self) -> Panel:
         lines = Text()
 
         # ── Deribit Implied Volatility ──
-        lines.append(" DERIBIT DVOL (30d IV)\n", style="bold bright_cyan")
+        lines.append(" DERIBIT IMPLIED VOLATILITY\n", style="bold bright_cyan")
         for sym in ["BTC", "ETH"]:
             snap = self.hub.deribit.get_latest(sym)
             if snap and snap.mark_iv > 0:
@@ -835,10 +726,8 @@ class HubMarketIntel:
         else:
             lines.append("  Waiting for data...\n", style="dim")
 
-        now_str = datetime.now(timezone.utc).strftime("%H:%M:%S")
         return Panel(
             lines,
             title="[bold bright_yellow]\U0001f4ca MARKET INTELLIGENCE[/]",
-            subtitle=f"[dim]{now_str}  #{self.cycle}[/]",
             border_style="bright_yellow", box=box.ROUNDED, padding=(0, 1),
         )

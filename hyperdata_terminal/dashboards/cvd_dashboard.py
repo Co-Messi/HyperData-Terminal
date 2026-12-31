@@ -13,8 +13,7 @@ import asyncio
 import logging
 import random
 import time
-from collections import deque
-from datetime import datetime
+from datetime import datetime, timezone
 
 import pyfiglet
 from rich.console import Console, Group
@@ -29,6 +28,7 @@ from hyperdata_terminal.data_layer.orderflow_engine import (
     OrderFlowEngine,
     Trade,
 )
+from hyperdata_terminal.utils.helpers import format_usd
 
 logger = logging.getLogger(__name__)
 
@@ -69,11 +69,19 @@ def venue_cvd_text(engine: OrderFlowEngine, symbol: str, compact: bool = False) 
     A venue that is not contributing shows its status instead of a number.
     Synthetic (demo) engines are labelled as such.
     """
+    def amount(value: float) -> str:
+        # Panels are ~50 characters wide: +996,697 becomes +997K there.
+        if compact and abs(value) >= 1e6:
+            return f"{value / 1e6:+.2f}M"
+        if compact and abs(value) >= 1e4:
+            return f"{value / 1e3:+.0f}K"
+        return f"{value:+,.0f}"
+
     cvd = engine.get_cumulative_cvd(symbol)
     combined = cvd["combined"]
     text = Text()
     sep = "" if compact else " "
-    text.append(f"CVD:{sep}{combined:+,.0f}", style="green" if combined >= 0 else "red")
+    text.append(f"CVD:{sep}{amount(combined)}", style="green" if combined >= 0 else "red")
     if getattr(engine, "synthetic", False):
         text.append(f"{sep}[DEMO]", style="dim")
         return text
@@ -85,12 +93,12 @@ def venue_cvd_text(engine: OrderFlowEngine, symbol: str, compact: bool = False) 
         status = coverage.get(venue, "disconnected")
         if status == "ok":
             val = cvd[venue]
-            text.append(f"{tag} {val:+,.0f}", style="green" if val >= 0 else "red")
+            text.append(f"{tag} {amount(val)}", style="green" if val >= 0 else "red")
         elif status == "partial":
             # Trades ARE flowing from the live shards; the figure is real
             # but missing the dark shards' symbols — say so next to it.
             val = cvd[venue]
-            text.append(f"{tag} {val:+,.0f}", style="green" if val >= 0 else "red")
+            text.append(f"{tag} {amount(val)}", style="green" if val >= 0 else "red")
             text.append(" partial", style="yellow")
         elif status == "connecting":
             text.append(f"{tag} {status}", style="yellow")
@@ -121,7 +129,7 @@ class CVDDashboard:
         self.demo = demo
         self.cycle: int = 0
         self.refresh_rate: float = 1.0  # seconds between redraws
-        self.recent_trades: deque[Trade] = deque(maxlen=20)
+        self.timeframe_lines = True     # rules between timeframe rows
 
         # Auto-create engine when demo mode and none provided.
         if self.demo and self.engine is None:
@@ -129,19 +137,9 @@ class CVDDashboard:
         if self.demo and self.engine is not None:
             self.engine.synthetic = True
 
-        # If the engine exists, register a callback so we capture trades live.
-        if self.engine is not None:
-            self.engine.on_trade(self._on_trade)
-
         # Cached price / pct change from MarketData (updated each cycle).
         self._cached_price: float = 0.0
         self._cached_pct: float = 0.0
-
-    # -- trade callback -----------------------------------------------------
-
-    def _on_trade(self, trade: Trade) -> None:
-        if trade.symbol == self.symbol:
-            self.recent_trades.append(trade)
 
     # -- data update --------------------------------------------------------
 
@@ -274,19 +272,20 @@ class CVDDashboard:
             title=f"\u26a1 {self.symbol} CVD ACROSS TIMEFRAMES \u26a1",
             title_style="bold bright_yellow",
             border_style="bright_blue",
-            show_lines=True,
+            show_lines=self.timeframe_lines,
             expand=True,
             padding=(0, 1),
         )
         table.add_column("TF", style="bold cyan", justify="center", width=5)
-        table.add_column("PRICE ACTION", justify="center", width=16)
-        table.add_column("CVD FLOW", justify="center", width=14)
+        table.add_column("BOUGHT", style="green", justify="right", min_width=10)
+        table.add_column("SOLD", style="red", justify="right", min_width=10)
+        table.add_column("BUY SHARE", justify="center", width=14)
         table.add_column("SIGNAL", justify="center", width=14)
 
         if self.engine is None:
             # No engine — show placeholder rows.
             for tf in DISPLAY_TFS:
-                table.add_row(tf, "---", "---", "---")
+                table.add_row(tf, "---", "---", "---", "---")
             return table
 
         sym = self.symbol
@@ -295,22 +294,17 @@ class CVDDashboard:
         for tf in DISPLAY_TFS:
             snap: CVDSnapshot | None = snapshots.get(tf)
             if snap is None or (snap.buy_volume + snap.sell_volume) == 0:
-                table.add_row(tf, "---", "---", "---")
+                table.add_row(tf, "---", "---", "---", "---")
                 continue
 
             total = snap.buy_volume + snap.sell_volume
             buy_ratio = snap.buy_volume / total if total > 0 else 0.5
-            price_bar = self._make_bar(buy_ratio, width=12)
-
-            # CVD flow bar: map OFI from [-1, 1] to [0, 1].
-            cvd_ratio = (snap.ofi + 1.0) / 2.0
-            cvd_bar = self._make_bar(cvd_ratio, width=10)
-
             if getattr(snap, "warming_up", False):
                 sig_text = Text(f"warming {snap.coverage:.0%}", style="dim")
             else:
                 sig_text = Text(snap.signal, style=self._signal_color(snap.signal))
-            table.add_row(tf, price_bar, cvd_bar, sig_text)
+            table.add_row(tf, format_usd(snap.buy_volume), format_usd(snap.sell_volume),
+                          self._make_bar(buy_ratio, width=12), sig_text)
 
         return table
 
@@ -320,11 +314,7 @@ class CVDDashboard:
         """Live scrolling trade tape (most recent at top)."""
         lines = Text()
 
-        # Prefer our own deque (populated via callback); fall back to engine's buffer.
-        source = self.recent_trades
-        if not source and self.engine is not None:
-            source = self.engine.recent_trades.get(self.symbol, deque())
-
+        source = self.engine.recent_trades.get(self.symbol, ()) if self.engine is not None else ()
         trades = list(source)[-limit:]
         trades.reverse()
 
@@ -334,7 +324,7 @@ class CVDDashboard:
             for t in trades:
                 side_str = "BUY " if t.side == "buy" else "SELL"
                 side_style = "bold green" if t.side == "buy" else "bold red"
-                ts_str = datetime.fromtimestamp(t.timestamp).strftime("%H:%M:%S")
+                ts_str = datetime.fromtimestamp(t.timestamp, tz=timezone.utc).strftime("%H:%M:%S")
                 lines.append(f"  {side_str}", style=side_style)
                 lines.append(f" {t.symbol} ", style="white")
                 lines.append(f"{ts_str} ", style="dim")
@@ -489,6 +479,23 @@ class CVDDashboard:
             border_style="bright_blue",
             padding=(1, 2),
         )
+
+    def set_price(self, price: float, change_24h: float) -> None:
+        self._cached_price = price
+        self._cached_pct = change_24h * 100.0
+
+    def render(self, height: int) -> Group:
+        """The interactive view: no banner, and a trade tape sized to fit."""
+        self.timeframe_lines = height >= 34
+        parts: list = [Text(""), self.build_price_bar(), self._build_aggregate_signal()]
+        divergence = self._build_divergence_line()
+        if divergence is not None:
+            parts.append(divergence)
+        parts.append(self.build_timeframe_table())
+        used = (9 + (2 if divergence is not None else 0)) + (14 if self.timeframe_lines else 10)
+        if height - used >= 4:
+            parts.append(self.build_trade_tape(limit=height - used - 3))
+        return Group(*parts)
 
     # -- main loop ----------------------------------------------------------
 
