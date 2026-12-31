@@ -33,6 +33,9 @@ LEADERBOARD_URL = "https://stats-data.hyperliquid.xyz/Mainnet/leaderboard"
 CACHE_PATH = DATA_DIR / "whale_wallets.json"
 
 REFRESH_SECONDS = 24 * 3600.0
+# After a failure: 15 minutes, doubling up to a day. A changed format or a line
+# too slow for the timeout fails only after most of the 40 MB has been spent,
+# so a fixed short retry would burn gigabytes a day.
 RETRY_SECONDS = 15 * 60.0
 
 # Accounts are ranked by the size of their PnL, gain or loss, over the last day
@@ -122,18 +125,21 @@ class WhaleIndex:
         return max(0.0, (now if now is not None else time.time()) - self.updated_at)
 
     async def _run(self) -> None:
+        retry = RETRY_SECONDS
         while True:
             wait = REFRESH_SECONDS - self.age_seconds()
             if wait > 0:
                 await asyncio.sleep(wait)
             try:
                 await self.refresh()
+                retry = RETRY_SECONDS
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 logger.warning("[whales] leaderboard refresh failed (%r); keeping %d wallets, retrying in %.0f min",
-                               exc, len(self.addresses), RETRY_SECONDS / 60)
-                await asyncio.sleep(RETRY_SECONDS)
+                               exc, len(self.addresses), retry / 60)
+                await asyncio.sleep(retry)
+                retry = min(retry * 2, REFRESH_SECONDS)
 
     async def refresh(self) -> list[str]:
         """Download the leaderboard and replace the list. Raises on failure."""

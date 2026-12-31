@@ -113,13 +113,13 @@
   window.addEventListener('resize', function () { screen.scrollTop = screen.scrollHeight; });
 
   var menu = [
-    ['1', 'Liquidation Watch', 'BTC positions closest to liquidation'],
-    ['2', 'Liquidation Stream', 'Multi-exchange liquidation feed'],
-    ['3', 'Liquidation Heatmap', 'Price-level liquidation risk (all cryptos)'],
-    ['4', 'CVD Order Flow', 'BTC cumulative volume delta & signals'],
-    ['5', 'Market Overview', 'Funding rates, OI, prices for all assets'],
-    ['6', 'Whale Tracker', 'Largest open positions on Hyperliquid'],
-    ['0', 'All Dashboards', 'Combined view, everything at once']
+    ['1', 'All', 'The overview: as many panels as fit'],
+    ['2', 'Whales', 'Largest open positions on Hyperliquid'],
+    ['3', 'Near liq', 'Positions closest to liquidation'],
+    ['4', 'Heatmap', 'Price-level liquidation risk (all cryptos)'],
+    ['5', 'Flow', 'Buy against sell aggression, per venue'],
+    ['6', 'Liqs', 'Liquidations across four exchanges'],
+    ['7', 'Market', 'Funding rates, OI, prices for all assets']
   ];
   var components = [
     ['Liquidation Feed', '4 exchanges: Hyperliquid, Binance, Bybit, OKX'],
@@ -179,13 +179,13 @@
     line('');
     menu.forEach(function (m) { line(menuLine(m)); });
     line('');
-    line('  <span class="d">Select:</span> 5');
+    line('  <span class="d">Key:</span> 7');
     line('');
     line(marketTitle());
     line(marketHeader);
     rows.forEach(function (r, i) { line(marketRow(r, i)); });
     line('');
-    var last = line('  <span class="m">Press Ctrl+C to return to menu.</span> ');
+    var last = line('  <span class="m">1-7 switch views, enter opens, q quits.</span> ');
     withCursor(last);
     if (dot) dot.classList.add('on');
   }
@@ -227,10 +227,10 @@
     line('');
     for (var m = 0; m < menu.length; m++) { line(menuLine(menu[m])); await sleep(rand(55, 95)); }
     line('');
-    var sel = line('  <span class="d">Select:</span> ');
+    var sel = line('  <span class="d">Key:</span> ');
     withCursor(sel);
     await sleep(900);
-    await typeInto(sel, '5', '  <span class="d">Select:</span> ');
+    await typeInto(sel, '7', '  <span class="d">Key:</span> ');
     await sleep(420);
     cur.remove();
     line('');
@@ -239,7 +239,7 @@
     line(marketHeader);
     for (var r = 0; r < rows.length; r++) { line(marketRow(rows[r], r)); await sleep(rand(50, 90)); }
     line('');
-    var last = line('  <span class="m">Press Ctrl+C to return to menu.</span> ');
+    var last = line('  <span class="m">1-7 switch views, enter opens, q quits.</span> ');
     withCursor(last);
     startTicks();
   }

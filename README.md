@@ -67,7 +67,7 @@ Requires Python 3.12 or newer. Want the MCP server too? `pipx install "hyperdata
 | `?` | All keys, and which data checks pass |
 | `esc`, `q` | Back, quit |
 
-Add `--no-boot` to skip the start animation. The largest whales show within about 10 seconds of the first start, all of them within two minutes. It works from 80x24 up; the full overview needs about 156x45.
+Add `--no-boot` to skip the start animation. The largest whales show within about 10 seconds of the first start, all of them within two minutes. Once a day it downloads Hyperliquid's leaderboard (about 40 MB) to know who the whales are. It works from 80x24 up; the full overview needs about 156x45.
 
 ## Dashboards
 

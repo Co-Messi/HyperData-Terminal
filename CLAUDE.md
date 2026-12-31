@@ -60,7 +60,7 @@ HyperDataHub (15 data components)
 
 Components: liquidation_feed (4 exchanges), orderflow_engine (CVD), position_scanner, whale_index, market_data, funding_rates, long_short_ratio, orderbook, spot_prices, deribit (DVOL), smart_money, hlp_tracker, alerts, persistence (SQLite), address_store.
 
-**Terminal UI** (`dashboards/`): `app.py` is the only full-screen loop. It reads keys (`keys.py`, standard library), keeps the current view, coin filter and wallet page, and redraws once a second and on every key. `views.py` holds the full-screen views, most of them a `TableView` (`table_view.py`: cursor, sort, filter, scroll); `combined_dashboard.py` picks `hub_panels.py` panels by terminal size. Views only read hub state: never fetch or call `scan()` from one.
+**Terminal UI** (`dashboards/`): `app.py` is the full-screen loop behind the `hyperdata` command (`cvd_dashboard.py` and `liquidation_stream.py` keep a small demo loop of their own for `python -m`). It reads keys (`keys.py`, standard library), keeps the current view, coin filter and wallet page, and redraws once a second and on every key. `views.py` holds the full-screen views, most of them a `TableView` (`table_view.py`: cursor, sort, filter, scroll); `combined_dashboard.py` picks `hub_panels.py` panels by terminal size. Views only read hub state: never fetch or call `scan()` from one.
 
 **Whale list** (`data_layer/whale_index.py`): daily download of Hyperliquid's leaderboard, ~400 wallets by PnL, cached in the data dir. `PositionScanner` gives them `WHALE_SCAN_SLOTS` of each cycle's fixed budget.
 

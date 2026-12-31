@@ -131,6 +131,22 @@ async def test_start_does_not_wait_for_the_download(tmp_path, monkeypatch):
     await asyncio.wait_for(index.stop(), 1)
 
 
+async def test_failures_back_off_to_once_a_day(tmp_path, monkeypatch):
+    index = wi.WhaleIndex(lambda a: None, tmp_path / "w.json")
+    waits = []
+
+    async def sleep(seconds):
+        waits.append(seconds)
+        if len(waits) == 9:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(index, "refresh", AsyncMock(side_effect=ValueError("format changed")))
+    monkeypatch.setattr(wi.asyncio, "sleep", sleep)
+    with pytest.raises(asyncio.CancelledError):
+        await index._run()
+    assert waits[:3] == [900, 1800, 3600] and waits[-1] == wi.REFRESH_SECONDS
+
+
 # ── Scan order ───────────────────────────────────────────────────
 
 @pytest.fixture

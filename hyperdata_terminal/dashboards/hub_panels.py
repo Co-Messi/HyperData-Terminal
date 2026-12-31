@@ -67,7 +67,9 @@ class HubLiqWatch:
                 border_style="bright_cyan", box=box.ROUNDED, padding=(0, 1),
             )
 
-        zones = compute_zone_breakdown(all_pos)
+        # Same rows for the totals and the table, as in the Near liq view.
+        near = [p for p in all_pos if p.has_liq_price and p.size_usd >= MIN_POSITION_SIZE_USD]
+        zones = compute_zone_breakdown(near)
         zone_lines = Text()
         for z in zones:
             zone_lines.append(f" {z['label']:<4}", style=z["style"])
@@ -77,7 +79,7 @@ class HubLiqWatch:
 
         # The nearest ones whatever their distance: often nothing is within
         # 5%, and that is worth showing as such instead of an empty table.
-        danger = [p for p in all_pos if p.has_liq_price and p.size_usd >= MIN_POSITION_SIZE_USD][:20]
+        danger = near[:20]
         table = Table(
             box=box.SIMPLE_HEAVY, border_style="bright_cyan",
             header_style="bold bright_white", expand=True, padding=(0, 0), show_edge=False,

@@ -34,6 +34,7 @@ TABS = (
     ("all", "All"), ("whale", "Whales"), ("liq", "Near liq"), ("heatmap", "Heatmap"),
     ("cvd", "Flow"), ("stream", "Liqs"), ("market", "Market"),
 )
+_TAB_KEYS = {str(i): view for i, (view, _) in enumerate(TABS, 1)}
 
 
 class DashboardApp:
@@ -100,8 +101,8 @@ class DashboardApp:
             self.typing, self.coin, self.focus = True, "", ""
             if self.view == "all" and not self.wallet:
                 self.view = "whale"    # the panels are market-wide: go where a filter shows
-        elif key.isdigit() and 1 <= int(key) <= len(TABS):
-            self.show(TABS[int(key) - 1][0])
+        elif key in _TAB_KEYS:
+            self.show(_TAB_KEYS[key])
         elif key in ("tab", "shift+tab"):
             keys = [k for k, _ in TABS]
             self.show(keys[(keys.index(self.view) + (1 if key == "tab" else -1)) % len(keys)])

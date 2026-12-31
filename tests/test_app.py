@@ -259,6 +259,20 @@ def test_quit_help_and_tabs(hub):
     assert not app.running
 
 
+@pytest.mark.parametrize("key", ["²", "٣", "0", "8", "é", "€"])
+def test_odd_digits_and_letters_are_ignored(hub, key):
+    """str.isdigit() accepts "²", an unshifted key on French keyboards."""
+    app = make(hub)
+    assert decode(key) == ([key], "")
+    press(app, key)
+    assert app.view == "all" and app.running
+
+
+def test_overview_totals_leave_out_the_dust_its_table_leaves_out(hub):
+    hub.positions.positions = [position(1, size=129.0, liq=99.9), position(2, size=5e6, liq=80.0)]
+    assert "$129" not in screen(make(hub))
+
+
 def test_header_says_what_is_missing():
     warn = {"category": "xref", "name": "btc_long_short_ratio", "status": "warn", "detail": ""}
     feed = {"category": "freshness", "name": "order_flow_binance", "status": "warn", "detail": ""}
