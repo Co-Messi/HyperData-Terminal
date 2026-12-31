@@ -188,13 +188,23 @@ def classify_signal(ofi: float) -> str:
 # ---------------------------------------------------------------------------
 
 class TimeframeBucket:
-    """Rolling window of trades for a specific timeframe."""
+    """Rolling buy and sell totals over one timeframe.
+
+    Trades are summed into SLICES_PER_WINDOW time slices instead of being
+    kept. Keeping them cost about 19 MB per 100,000 trades, and the 24h window
+    holds millions on a busy day. A window can therefore include up to one
+    slice more than its length: 0.1s for 1m, 144s for 24h.
+    """
+
+    SLICES_PER_WINDOW = 600
 
     def __init__(self, symbol: str, timeframe: str, window_seconds: int) -> None:
         self.symbol = symbol
         self.timeframe = timeframe
         self.window = window_seconds
-        self.trades: deque[Trade] = deque()
+        # [slice number, buy USD, sell USD, trades], oldest first.
+        self._slices: deque[list] = deque()
+        self._slice_seconds = window_seconds / self.SLICES_PER_WINDOW
         self.buy_volume: float = 0.0
         self.sell_volume: float = 0.0
         self.trade_count: int = 0
@@ -207,16 +217,32 @@ class TimeframeBucket:
         """Add a trade and evict any that fell outside the window."""
         if not self.first_trade_at or trade.timestamp < self.first_trade_at:
             self.first_trade_at = trade.timestamp
-        self.trades.append(trade)
+        part = self._slice_at(trade.timestamp)
         if trade.side == "buy":
+            part[1] += trade.size_usd
             self.buy_volume += trade.size_usd
         else:
+            part[2] += trade.size_usd
             self.sell_volume += trade.size_usd
+        part[3] += 1
         self.trade_count += 1
         self._expire_old(trade.timestamp)
 
+    def _slice_at(self, timestamp: float) -> list:
+        """The slice for `timestamp`, created in order if it is missing."""
+        number = int(timestamp // self._slice_seconds)
+        position = len(self._slices)
+        # Two venues interleave, so a trade can belong a few slices back.
+        while position and self._slices[position - 1][0] > number:
+            position -= 1
+        if position and self._slices[position - 1][0] == number:
+            return self._slices[position - 1]
+        part = [number, 0.0, 0.0, 0]
+        self._slices.insert(position, part)
+        return part
+
     def _expire_old(self, now: float | None = None) -> None:
-        """Remove trades whose timestamp is older than *now - window*.
+        """Remove slices that ended before *now - window*.
 
         Note: trade.timestamp is exchange event time while the default ``now`` is
         local wall-clock. The two clock domains differ only by network/clock
@@ -226,13 +252,14 @@ class TimeframeBucket:
         if now is None:
             now = time.time()
         cutoff = now - self.window
-        while self.trades and self.trades[0].timestamp < cutoff:
-            old = self.trades.popleft()
-            if old.side == "buy":
-                self.buy_volume -= old.size_usd
-            else:
-                self.sell_volume -= old.size_usd
-            self.trade_count -= 1
+        while self._slices and (self._slices[0][0] + 1) * self._slice_seconds <= cutoff:
+            _, buy, sell, count = self._slices.popleft()
+            self.buy_volume -= buy
+            self.sell_volume -= sell
+            self.trade_count -= count
+        if not self._slices:
+            self.buy_volume = self.sell_volume = 0.0
+            self.trade_count = 0
         # Guard against floating-point drift going negative.
         self.buy_volume = max(self.buy_volume, 0.0)
         self.sell_volume = max(self.sell_volume, 0.0)

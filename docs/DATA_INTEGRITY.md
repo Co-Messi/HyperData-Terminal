@@ -86,6 +86,9 @@ liquidation were such guesses, so numbers from before this fix are far too high.
   when every venue is dead), and turns the header badge to **⚠ PARTIAL**.
   Liveness is stamped only by a successfully **parsed trade** — subscription
   acks and unparseable frames count as frames, not as data.
+- Each window is a running total over 600 time slices, not a list of trades,
+  so memory stays flat however busy the market is. A window can include up to
+  one slice more than its length: 0.1s for 1m, 144s for 24h.
 - Trades are de-duplicated per venue (HL `tid`, Binance aggTrade `id`) so a
   reconnect/resubscribe replay cannot double-count into the never-resetting
   cumulative CVD.

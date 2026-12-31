@@ -233,3 +233,29 @@ async def test_live_feed() -> None:
     await engine.stop()
 
     assert trade_count > 0, "Expected at least one trade in 10s"
+
+
+def test_windows_match_an_exact_count_and_stay_small():
+    """Random trades from two venues, slightly out of order, against a plain
+    sum over the raw trades. Bounds allow for the one slice of extra window."""
+    import random
+    rng = random.Random(7)
+    for window in (60, 3600, 86400):
+        bucket = TimeframeBucket("BTC", "x", window)
+        width = window / TimeframeBucket.SLICES_PER_WINDOW
+        trades, now = [], 1_800_000_000.0
+        for i in range(30_000):
+            now += rng.random() * window / 5_000
+            late = now - rng.random() * width * 3
+            t = Trade(late, "BTC", rng.choice(["buy", "sell"]), 100.0, 1.0, rng.random() * 1000)
+            trades.append(t)
+            bucket.add_trade(t)
+            if i % 3_000 == 2_999:
+                snap = bucket.get_snapshot(now)
+                for side, got in (("buy", snap.buy_volume), ("sell", snap.sell_volume)):
+                    exact = sum(x.size_usd for x in trades if x.side == side and x.timestamp >= now - window)
+                    loose = sum(x.size_usd for x in trades if x.side == side and x.timestamp >= now - window - width)
+                    assert exact - 1e-3 <= got <= loose + 1e-3
+        assert len(bucket._slices) <= TimeframeBucket.SLICES_PER_WINDOW + 2
+        empty = bucket.get_snapshot(now + 2 * window)
+        assert (empty.buy_volume, empty.sell_volume, empty.trade_count) == (0.0, 0.0, 0)

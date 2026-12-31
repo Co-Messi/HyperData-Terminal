@@ -10,6 +10,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.text import Text
 
+from hyperdata_terminal import __version__
 from hyperdata_terminal.data_layer.hub import HyperDataHub
 
 DASHBOARD_INFO = {
@@ -56,7 +57,7 @@ async def _animate(console: Console, mode: str, dashboards: list[str], hub: Hype
 
     logo.append("\n  " + "=" * 58 + "\n", style="bright_blue")
     logo.append("  HYPERLIQUID TRADING DATA TERMINAL", style="bold bright_white")
-    logo.append("     v1.0\n", style="dim bright_cyan")
+    logo.append(f"     v{__version__}\n", style="dim bright_cyan")
     logo.append("  " + "=" * 58 + "\n\n", style="bright_blue")
 
     mode_style = "bold bright_green on dark_green" if mode == "DEMO" else "bold bright_red on dark_red"
