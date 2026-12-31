@@ -23,8 +23,19 @@ DASHBOARD_INFO = {
 
 
 async def print_boot_sequence(console: Console, mode: str, dashboards: list[str], hub: HyperDataHub) -> None:
-    """Start the hub, with an animation while its first data comes in."""
-    await hub.start()
+    """Start the hub, with an animation while it connects."""
+    starting = asyncio.create_task(hub.start())
+    try:
+        await _animate(console, mode, dashboards, hub)
+        await starting
+    finally:
+        # Ctrl+C during the animation: do not leave a start running beside stop().
+        if not starting.done():
+            starting.cancel()
+            await asyncio.gather(starting, return_exceptions=True)
+
+
+async def _animate(console: Console, mode: str, dashboards: list[str], hub: HyperDataHub) -> None:
     now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     bar_width = 50
 
@@ -107,4 +118,3 @@ async def print_boot_sequence(console: Console, mode: str, dashboards: list[str]
             console.file.write("\x1b[1A\x1b[2K")
         console.print(f"  [bright_cyan]Starting hub:[/]  [bright_green]{filled}[/][dim]{empty}[/]  [bold bright_white]{pct}%[/]")
         await asyncio.sleep(0.02)
-

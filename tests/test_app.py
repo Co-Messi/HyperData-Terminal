@@ -353,3 +353,33 @@ async def test_run_dashboard_always_stops_the_hub(monkeypatch, ending):
     monkeypatch.setattr(terminal, "DashboardApp", lambda *a: SimpleNamespace(run=lambda: run(None)))
     await terminal.run_dashboard("whale", boot=False)
     assert calls == ["start", "stop"]
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+async def test_boot_animates_while_connecting_and_never_leaves_a_start_behind(monkeypatch, interrupted):
+    from hyperdata_terminal.dashboards import boot
+    events = []
+
+    class Hub:
+        async def start(self):
+            try:
+                await asyncio.sleep(0.05)
+                events.append("connected")
+            except asyncio.CancelledError:
+                events.append("start cancelled")
+                raise
+
+    async def animate(*a):
+        events.append("animating")
+        await asyncio.sleep(0)
+        if interrupted:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(boot, "_animate", animate)
+    if interrupted:
+        with pytest.raises(asyncio.CancelledError):
+            await boot.print_boot_sequence(None, "LIVE", [], Hub())
+        assert events == ["animating", "start cancelled"]
+    else:
+        await boot.print_boot_sequence(None, "LIVE", [], Hub())
+        assert events == ["animating", "connected"]
