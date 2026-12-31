@@ -35,6 +35,11 @@ SCAN_ADDRESS_BUDGET = 150
 # re-fetched every cycle and the others oldest first.
 WHALE_SCAN_SLOTS = 60
 WHALE_HOT_SLOTS = 20
+# A wallet known to hold a position this large stays on the whale list when a
+# refresh no longer ranks it: PnL ranks who moved, and a big position can have
+# a quiet day. At most WHALE_KEEP_MAX of them, inside MAX_WHALES.
+WHALE_KEEP_USD = 5_000_000.0
+WHALE_KEEP_MAX = 100
 
 # Seconds the hub sleeps between scan() cycles (HyperDataHub's default
 # scan_interval). Lives here because the staleness threshold below is
@@ -172,6 +177,7 @@ class PositionScanner:
     _scan_cursor: int = field(default=0, repr=False)
     # whale address -> when it was last requested, successfully or not.
     _whale_requested_at: dict[str, float] = field(default_factory=dict, repr=False)
+    _whales_changed: bool = field(default=False, repr=False)
     _scan_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
 
     def __post_init__(self):
@@ -210,9 +216,20 @@ class PositionScanner:
                     self._last_discovery = _time.time()
 
                 self._forget_untracked()
-                addresses, wrapped = self._next_addresses()
-                for batch_start in range(0, len(addresses), RATE_LIMIT_PER_SEC):
-                    batch = addresses[batch_start: batch_start + RATE_LIMIT_PER_SEC]
+                pass_start = self._scan_cursor
+                self._whales_changed = False
+                addresses, wrapped = self._next_addresses(self.scan_budget)
+                left = self.scan_budget
+                while addresses:
+                    if self._whales_changed:
+                        # The list arrived mid-cycle (first start: the download
+                        # takes seconds). Spend the rest of this cycle on it, and
+                        # start the interrupted round-robin slice over next time.
+                        self._whales_changed = False
+                        self._scan_cursor = pass_start
+                        addresses, wrapped = self._next_addresses(left)[0], False
+                    batch, addresses = addresses[:RATE_LIMIT_PER_SEC], addresses[RATE_LIMIT_PER_SEC:]
+                    left -= len(batch)
                     results = await asyncio.gather(
                         *[self.get_positions_for_address(addr) for addr in batch],
                         return_exceptions=True,
@@ -230,7 +247,7 @@ class PositionScanner:
                     # Publish as we go: a first scan shows whales within a
                     # second or two instead of after the whole cycle.
                     self.positions = self._assemble_positions()
-                    if batch_start + RATE_LIMIT_PER_SEC < len(addresses):
+                    if addresses:
                         await asyncio.sleep(BATCH_SLEEP_SECONDS)
 
                 self.positions = self._assemble_positions()
@@ -243,11 +260,19 @@ class PositionScanner:
 
     # ── Which addresses to scan ──────────────────────────────────
 
-    def set_whales(self, addresses: list[str]) -> None:
-        """Replace the whale list (WhaleIndex calls this on every refresh)."""
-        self.whale_addresses = addresses[:MAX_WHALES]
+    def set_whales(self, addresses: list[str]) -> list[str]:
+        """Replace the whale list, keeping known large holders it leaves out.
+        WhaleIndex calls this on every refresh. Returns the resulting list."""
+        new = set(addresses)
+        holders = {a: max((p.size_usd for p in ps), default=0.0)
+                   for a, ps in self._position_cache.items() if a not in new}
+        kept = sorted((a for a, size in holders.items() if size >= WHALE_KEEP_USD),
+                      key=lambda a: -holders[a])[:WHALE_KEEP_MAX]
+        self.whale_addresses = addresses[:MAX_WHALES - len(kept)] + kept
+        self._whales_changed = True
         listed = set(self.whale_addresses)
         self._whale_requested_at = {a: t for a, t in self._whale_requested_at.items() if a in listed}
+        return self.whale_addresses
 
     @property
     def tracked_count(self) -> int:
@@ -260,11 +285,11 @@ class PositionScanner:
         for addr in [a for a in self._position_cache if a not in tracked]:
             del self._position_cache[addr]
 
-    def _next_whales(self) -> list[str]:
+    def _next_whales(self, budget: int) -> list[str]:
         requested = self._whale_requested_at
         never = [a for a in self.whale_addresses if a not in requested]
-        picks = never[:self.scan_budget]
-        room = min(WHALE_SCAN_SLOTS, self.scan_budget) - len(picks)
+        picks = never[:budget]
+        room = min(WHALE_SCAN_SLOTS, budget) - len(picks)
         if room > 0:
             chosen = set(picks)
             known = [a for a in self.whale_addresses if a not in chosen]
@@ -277,13 +302,13 @@ class PositionScanner:
         requested.update(dict.fromkeys(picks, now))
         return picks
 
-    def _next_addresses(self) -> tuple[list[str], bool]:
-        """Addresses for this cycle, and whether they complete a round-robin
+    def _next_addresses(self, budget: int) -> tuple[list[str], bool]:
+        """Up to `budget` addresses for this cycle, and whether they complete a round-robin
         pass over the wallets found in trades."""
-        picks = self._next_whales()
+        picks = self._next_whales(budget)
         others = sorted(self.discovered_addresses.difference(self.whale_addresses))
         n = len(others)
-        take = min(self.scan_budget - len(picks), n)
+        take = min(budget - len(picks), n)
         if take <= 0:
             return picks, False
         start = self._scan_cursor % n

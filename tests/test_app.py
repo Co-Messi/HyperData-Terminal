@@ -113,6 +113,61 @@ async def test_reader_restores_the_terminal_even_after_an_error(monkeypatch):
         os.close(slave)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX terminals")
+async def test_keys_work_again_after_the_shell_resumes_the_app(monkeypatch):
+    import pty
+    import signal
+    import termios
+    master, slave = pty.openpty()
+    try:
+        monkeypatch.setattr("sys.stdin", os.fdopen(slave, "r", closefd=False))
+        cooked = termios.tcgetattr(slave)
+        with KeyReader() as keys:
+            termios.tcsetattr(slave, termios.TCSANOW, cooked)     # what a shell does on Ctrl+Z
+            os.kill(os.getpid(), signal.SIGCONT)                  # and on `fg`
+            await asyncio.sleep(0.05)
+            os.write(master, b"q")
+            assert await keys.wait(1) == ["q"]
+    finally:
+        os.close(master)
+        os.close(slave)
+
+
+async def test_a_terminal_that_cannot_be_polled_runs_without_keys(monkeypatch):
+    import pty
+    master, slave = pty.openpty()
+    try:
+        monkeypatch.setattr("sys.stdin", os.fdopen(slave, "r", closefd=False))
+
+        def refuse(*a):
+            raise OSError(22, "Invalid argument")
+
+        monkeypatch.setattr(asyncio.get_running_loop(), "add_reader", refuse)
+        with KeyReader() as keys:
+            assert not keys.interactive
+    finally:
+        os.close(master)
+        os.close(slave)
+
+
+async def test_windows_accented_letter_does_not_block(monkeypatch):
+    """"\\xe0" starts an arrow key on Windows but is also the letter à."""
+    import sys
+    typed = ["\xe0", "H", "\xe0"]
+
+    def getwch():
+        assert typed, "read with nothing pressed: this blocks on Windows"
+        return typed.pop(0)
+
+    # The third key is a lone à.
+    monkeypatch.setitem(sys.modules, "msvcrt", SimpleNamespace(kbhit=lambda: bool(typed), getwch=getwch))
+    reader = KeyReader()
+    task = asyncio.create_task(reader._poll_windows())
+    await asyncio.sleep(0.01)
+    task.cancel()
+    assert await reader.wait(0.1) == ["up", "à"]
+
+
 async def test_reader_without_a_terminal_just_waits(monkeypatch):
     monkeypatch.setattr("sys.stdin", io.StringIO("q"))
     with KeyReader() as keys:
@@ -233,6 +288,55 @@ def test_overview_tells_strong_bull_from_strong_bear(hub):
         hub.orderflow._process_trade(Trade(now - 60 + i, "BTC", "sell", 100.0, 1.0, 100.0), venue="hyperliquid")
     assert "strong bear" in screen(make(hub, 170, 50))
     assert "strong bear" in screen(make(hub, 100, 40))
+
+
+def liquidation(symbol, size, ago=0.0):
+    return LiquidationEvent(time.time() - ago, "okx", symbol, "long", size, 100.0, 1.0)
+
+
+def test_liquidation_totals_follow_the_coin_filter(hub):
+    hub.liquidations.events.extend([
+        liquidation("BTC", 1500.0), liquidation("ETH", 9e6), liquidation("BTC", 500.0, ago=7200)])
+    app = make(hub, view="stream", symbol="BTC")
+    out = screen(app)
+    assert "BTC only" in out and "$9.00M" not in out
+    assert "1h $1.50K/" in out and "4h $2.00K/" in out and "Okx 2" in out
+    assert "$9.00M" in press(app, "esc")
+
+
+def test_the_footer_claims_a_filter_only_where_it_applies(hub):
+    app = make(hub, view="whale", symbol="BTC")
+    assert "BTC only" in screen(app)
+    assert "BTC only" not in press(app, "1")                  # market-wide panels
+    assert "BTC only" in press(app, "4")
+    assert "BTC only" not in press(app, "right")              # arrows moved the chart to ETH
+    assert "BTC only" in press(app, "2")
+
+
+def test_cursor_moves_through_identical_liquidations(hub):
+    twin = liquidation("BTC", 1000.0)
+    hub.liquidations.events.clear()
+    hub.liquidations.events.extend(
+        LiquidationEvent(twin.timestamp, "okx", "BTC", "long", 1000.0, 100.0, 1.0) for _ in range(3))
+    app = make(hub, view="stream")
+    screen(app)
+    for expected in (1, 2):
+        press(app, "down")
+        assert app.current._selected_index == expected
+
+
+async def test_a_liquidation_with_an_impossible_time_is_refused(hub):
+    before = len(hub.liquidations.events)
+    for ts in (time.time() * 1000, 0.0, -5.0, float("nan"), float("inf")):
+        await hub.liquidations.emit(LiquidationEvent(ts, "okx", "BTC", "long", 1.0, 1.0, 1.0))
+    assert len(hub.liquidations.events) == before
+
+
+def test_help_shows_a_failing_check_on_a_small_terminal(hub):
+    checks = [{"category": "x", "name": f"fine_{i}", "status": "pass", "detail": ""} for i in range(12)]
+    checks.append({"category": "x", "name": "broken_one", "status": "fail", "detail": ""})
+    hub.health._result = {"overall": "fail", "checks": checks}
+    assert "broken_one" in press(make(hub, 80, 24), "?")
 
 
 def test_sorting(hub):
@@ -383,3 +487,61 @@ async def test_boot_animates_while_connecting_and_never_leaves_a_start_behind(mo
     else:
         await boot.print_boot_sequence(None, "LIVE", [], Hub())
         assert events == ["animating", "connected"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX terminals")
+@pytest.mark.parametrize("ending", ["q", "kill"])
+def test_the_real_program_in_a_real_terminal(tmp_path, ending):
+    """Draws, redraws on a key, and leaves the terminal as it found it."""
+    import fcntl
+    import pty
+    import select
+    import signal
+    import struct
+    import subprocess
+    import sys
+    import termios
+
+    script = (
+        "import asyncio, hyperdata_terminal.terminal as t\n"
+        "from hyperdata_terminal.data_layer.hub import HyperDataHub\n"
+        "t.HyperDataHub = lambda demo, api_port: HyperDataHub(demo=True)\n"    # offline data
+        "asyncio.run(t.run_dashboard('whale', boot=False))\n"
+    )
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 110, 0, 0))
+    before = termios.tcgetattr(slave)
+    env = {**os.environ, "TERM": "xterm-256color", "HYPERDATA_DATA_DIR": str(tmp_path)}
+    env.pop("COLUMNS", None)
+    env.pop("LINES", None)
+    proc = subprocess.Popen([sys.executable, "-c", script], stdin=slave, stdout=slave, stderr=slave, env=env)
+    out = b""
+
+    def read_until(text: bytes, seconds: float = 20) -> None:
+        nonlocal out
+        end = time.time() + seconds
+        while text not in out:
+            assert time.time() < end, (text, out[-1500:])
+            if select.select([master], [], [], 0.2)[0]:
+                out += os.read(master, 65536)
+
+    try:
+        read_until(b"WALLET")
+        out = b""
+        read_until(b"HYPERDATA")                              # redraws without a key press
+        os.write(master, b"7")
+        read_until(b"OPEN INT")
+        if ending == "q":
+            os.write(master, b"q")
+        else:
+            proc.send_signal(signal.SIGTERM)
+        read_until(b"HyperData stopped.")
+        assert proc.wait(15) == 0
+        assert b"\x1b[?1049l" in out and b"\x1b[?25h" in out and b"Traceback" not in out
+        after = termios.tcgetattr(slave)
+        after[3] &= ~getattr(termios, "PENDIN", 0)
+        assert after == before
+    finally:
+        proc.kill()
+        os.close(master)
+        os.close(slave)

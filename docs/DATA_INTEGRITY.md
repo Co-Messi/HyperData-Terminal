@@ -40,7 +40,8 @@ is only as good as the list of wallets behind it. There are two sources:
   this list was checked against 978 wallets: it held the owners of all 20 of
   the largest positions, 98 of the largest 100 and 95% of the dollar value.
   The 978 were themselves picked from the leaderboard, so a whale outside it
-  would not show in that test. The list is cached in the data directory. If the
+  would not show in that test. A wallet with a known position of $5M or more stays
+  on the list even when its PnL no longer ranks. The list is cached in the data directory. If the
   download fails the cached list stays in use; without one, only the second
   source is left.
 - **Active traders**: wallets seen in recent trades, up to 2,000.

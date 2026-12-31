@@ -48,6 +48,7 @@ class TableView:
     sorts: tuple[Sort, ...] = ()
     empty = "Nothing to show yet."
     enter_hint = ""
+    filters_by_coin, charts_one_coin = True, False
 
     def __init__(self, app) -> None:
         self.app = app

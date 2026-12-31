@@ -73,6 +73,7 @@ class CombinedDashboard:
     """Panels over one hub. The most important ones survive on a small screen."""
 
     hints = ""
+    filters_by_coin = charts_one_coin = False
 
     def __init__(self, hub) -> None:
         self.whales = HubWhales(hub)

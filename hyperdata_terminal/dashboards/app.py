@@ -164,7 +164,9 @@ class DashboardApp:
             line.append("   enter keep  esc cancel", style="dim")
             return line
         line = Text(" ")
-        if self.coin:
+        # Only where it is true: not on the market-wide overview, and not on a
+        # chart that the arrow keys moved to another coin.
+        if self.coin and self.current.filters_by_coin and not (self.current.charts_one_coin and self.focus):
             line.append(f"{self.coin} only", style="bold bright_yellow")
             line.append(" (esc clears)  ", style="dim")
         # The keys that always work come first: a narrow terminal cuts the end.

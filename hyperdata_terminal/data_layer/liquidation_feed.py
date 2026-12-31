@@ -648,8 +648,10 @@ class LiquidationFeed:
     async def emit(self, event: LiquidationEvent) -> None:
         """Public method to inject a liquidation event into the feed."""
         # float() accepts "nan", "inf" and negatives; one such event would
-        # poison every total in its window.
-        if not (math.isfinite(event.size_usd) and event.size_usd > 0
+        # poison every total in its window. A time in the wrong unit would never
+        # leave the window and cannot be shown as a clock time.
+        if not (0 < event.timestamp < time.time() + 86_400
+                and math.isfinite(event.size_usd) and event.size_usd > 0
                 and math.isfinite(event.price) and event.price > 0
                 and math.isfinite(event.quantity)):
             self.record_parse_error(event.exchange, event)

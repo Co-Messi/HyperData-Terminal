@@ -6,6 +6,7 @@ wrapped in Text so Rich never parses them as markup.
 from __future__ import annotations
 
 import time
+from collections import Counter
 from datetime import datetime, timezone
 
 from rich.console import Group, RenderableType
@@ -211,20 +212,24 @@ class LiquidationsView(TableView):
         return self.hub.liquidations.get_recent(minutes=1440, include_estimated=self.with_prints)
 
     def row_id(self, row):
-        return row.timestamp, row.exchange, row.symbol, row.size_usd
+        # Two fills of one liquidation can match in every field.
+        return id(row)
 
     def summary(self, rows, width):
         line = Text("  ")
+        # From the rows on screen, so the totals always match the coin filter.
+        confirmed = [e for e in rows if e.confirmed]
+        now = time.time()
         for label, minutes in (("10m", 10), ("1h", 60), ("4h", 240), ("24h", 1440)):
-            s = self.hub.liquidations.get_stats(window_minutes=minutes, include_estimated=False)
+            recent = [e for e in confirmed if e.timestamp >= now - minutes * 60]
             line.append(f"{label} ", style="bold")
-            line.append(format_usd(s["long_volume_usd"]), style="green")
+            line.append(format_usd(sum(e.size_usd for e in recent if e.side == "long")), style="green")
             line.append("/", style="dim")
-            line.append(format_usd(s["short_volume_usd"]), style="red")
+            line.append(format_usd(sum(e.size_usd for e in recent if e.side != "long")), style="red")
             line.append("   ")
         line.append("\n  ")
-        for ex, d in self.hub.liquidations.get_stats(window_minutes=1440, include_estimated=False)["by_exchange"].items():
-            line.append(f"{ex.capitalize()} {d['count']:,}   ", style=EXCHANGE_COLORS.get(ex, "white"))
+        for ex, count in Counter(e.exchange for e in confirmed).most_common():
+            line.append(f"{ex.capitalize()} {count:,}   ", style=EXCHANGE_COLORS.get(ex, "white"))
         if self.with_prints:
             line.append("\n  ~ = large Hyperliquid trade, usually not a liquidation, not in totals",
                         style="yellow")
@@ -234,6 +239,7 @@ class LiquidationsView(TableView):
 class HeatmapView:
     title = "Where tracked positions get liquidated: longs below the price, shorts above"
     hints = "←→ coin"
+    filters_by_coin = charts_one_coin = True
 
     def __init__(self, app) -> None:
         self.app = app
@@ -252,6 +258,7 @@ class HeatmapView:
 class FlowView:
     title = "Order flow: buy against sell aggression"
     hints = "←→ coin"
+    filters_by_coin = charts_one_coin = True
 
     def __init__(self, app) -> None:
         self.app = app
@@ -330,7 +337,9 @@ def help_text(checks: list[dict]) -> Group:
     if not checks:
         health.append("  The first check runs about 15 seconds after start.\n", style="dim")
     style = {"pass": "green", "warn": "yellow", "fail": "bold red"}
-    for c in checks:
+    # Problems first: a small terminal cuts the end of the list.
+    order = {"fail": 0, "warn": 1}
+    for c in sorted(checks, key=lambda c: order.get(c["status"], 2)):
         health.append(f"  {c['status']:<5}", style=style.get(c["status"], "white"))
         health.append(f"{c['name']:<24}", style="white")
         health.append(f"{c['detail']}\n", style="dim")

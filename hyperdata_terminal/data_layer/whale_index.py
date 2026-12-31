@@ -18,7 +18,7 @@ import asyncio
 import heapq
 import json
 import logging
-import re
+import math
 import time
 from pathlib import Path
 
@@ -37,6 +37,11 @@ REFRESH_SECONDS = 24 * 3600.0
 # too slow for the timeout fails only after most of the 40 MB has been spent,
 # so a fixed short retry would burn gigabytes a day.
 RETRY_SECONDS = 15 * 60.0
+# On a start with an outdated list, the first scan gets this long before the
+# refresh: the scanner keeps known large holders across a refresh, and right
+# after a start it does not know any yet. Not worth waiting for a very old list.
+SCAN_FIRST_SECONDS = 180.0
+VERY_OLD_SECONDS = 3 * 24 * 3600.0
 
 # Accounts are ranked by the size of their PnL, gain or loss, over the last day
 # and week, because a large position moves PnL whatever the account's balance.
@@ -55,34 +60,57 @@ MIN_ROWS = 1_000
 # Generous total (40 MB on a slow line), short enough on silence to give up.
 FETCH_TIMEOUT = aiohttp.ClientTimeout(total=300, connect=10, sock_read=30)
 
-_ROW = re.compile(
-    rb'"ethAddress"\s*:\s*"(0x[0-9a-fA-F]{40})"\s*,\s*"accountValue"'
-    rb'.*?"day"\s*,\s*\{\s*"pnl"\s*:\s*"([^"]+)".*?"week"\s*,\s*\{\s*"pnl"\s*:\s*"([^"]+)"',
-    re.DOTALL,
-)
-# Longer than any row, so a row cut by a chunk boundary is still matched.
-_TAIL_BYTES = 4096
+_MARKER = b'"ethAddress"'
+# Longer than any real row. Text without a row boundary is dropped beyond this,
+# so an unexpected format costs neither memory nor time.
+_MAX_ROW_BYTES = 64 * 1024
+_decoder = json.JSONDecoder()
+
+
+def _parse_row(raw: bytes) -> tuple[str, float, float] | None:
+    """One leaderboard row (the text after its "ethAddress" key), or None."""
+    try:
+        row, _ = _decoder.raw_decode('{"ethAddress"' + raw.decode(errors="replace"))
+        windows = dict(row["windowPerformances"])
+        parsed = (row["ethAddress"], float(windows["day"]["pnl"]), float(windows["week"]["pnl"]))
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return None
+    if not address_store.is_valid_address(parsed[0]) or not all(map(math.isfinite, parsed[1:])):
+        return None
+    return address_store.normalize_address(parsed[0]), parsed[1], parsed[2]
 
 
 class LeaderboardScan:
-    """Pull (address, daily PnL, weekly PnL) out of the file in chunks."""
+    """Pull (address, daily PnL, weekly PnL) out of the file in chunks.
+
+    The text is cut at each row's first key and every row is parsed on its own,
+    so a row that is missing something is skipped without touching the next.
+    """
 
     def __init__(self) -> None:
         self.rows: list[tuple[str, float, float]] = []
         self._buffer = b""
+        self._in_row = False      # the buffer starts right after a marker
 
     def feed(self, chunk: bytes) -> None:
-        self._buffer += chunk
-        end = 0
-        for m in _ROW.finditer(self._buffer):
-            end = m.end()
-            try:
-                row = (m[1].decode().lower(), float(m[2]), float(m[3]))
-            except ValueError:
-                continue
-            self.rows.append(row)
-        # Matches never overlap, so everything up to the last one is done with.
-        self._buffer = self._buffer[max(end, len(self._buffer) - _TAIL_BYTES):]
+        *complete, self._buffer = (self._buffer + chunk).split(_MARKER)
+        for raw in complete:
+            self._take(raw)
+            self._in_row = True
+        if len(self._buffer) > _MAX_ROW_BYTES:
+            # Keep enough to recognise a marker cut in half by the next chunk.
+            self._buffer, self._in_row = self._buffer[-len(_MARKER):], False
+
+    def finish(self) -> None:
+        """The last row has no marker after it."""
+        self._take(self._buffer)
+        self._buffer, self._in_row = b"", False
+
+    def _take(self, raw: bytes) -> None:
+        if self._in_row and len(raw) <= _MAX_ROW_BYTES:
+            row = _parse_row(raw)
+            if row is not None:
+                self.rows.append(row)
 
 
 def select_whales(rows: list[tuple[str, float, float]]) -> list[str]:
@@ -98,7 +126,8 @@ class WhaleIndex:
     """The cached whale list and the loop that keeps it fresh."""
 
     def __init__(self, on_update, cache_path: Path | None = None) -> None:
-        self._on_update = on_update   # called with the address list
+        # Called with the new address list; returns the list actually tracked.
+        self._on_update = on_update
         self._cache_path = cache_path or CACHE_PATH
         self.addresses: list[str] = []
         self.updated_at: float = 0.0
@@ -126,6 +155,8 @@ class WhaleIndex:
 
     async def _run(self) -> None:
         retry = RETRY_SECONDS
+        if REFRESH_SECONDS <= self.age_seconds() < VERY_OLD_SECONDS:
+            await asyncio.sleep(SCAN_FIRST_SECONDS)
         while True:
             wait = REFRESH_SECONDS - self.age_seconds()
             if wait > 0:
@@ -148,6 +179,7 @@ class WhaleIndex:
             resp.raise_for_status()
             async for chunk in resp.content.iter_chunked(1 << 18):
                 scan.feed(chunk)
+        scan.finish()
         if len(scan.rows) < MIN_ROWS:
             raise ValueError(f"only {len(scan.rows)} leaderboard rows recognised")
         self._apply(select_whales(scan.rows), time.time())
@@ -157,9 +189,8 @@ class WhaleIndex:
         return self.addresses
 
     def _apply(self, addresses: list[str], updated_at: float) -> None:
-        self.addresses = addresses
+        self.addresses = self._on_update(addresses)
         self.updated_at = updated_at
-        self._on_update(addresses)
 
     # ── Disk cache ───────────────────────────────────────────────
 

@@ -9,7 +9,7 @@ cost no exchange requests. Everything is read-only: there is no trading,
 no keys and no account access.
 
 Data needs a short warmup after launch (markets ~5s, the largest whales ~10s
-and all of them ~2 minutes,
+after a 40 MB wallet list has downloaded and all of them ~2 minutes,
 order-flow windows fill over their own length). Every result carries a
 ``meta`` block with uptime and per-source readiness so an agent can tell
 "nothing happened" from "not loaded yet".

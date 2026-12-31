@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import signal
 import sys
 
 # What a terminal sends after ESC for the keys the dashboards use. Arrows come
@@ -67,6 +68,7 @@ class KeyReader:
         self._fd: int | None = None
         self._saved = None
         self._poll: asyncio.Task | None = None
+        self._handles_resume = False
 
     @property
     def interactive(self) -> bool:
@@ -93,9 +95,21 @@ class KeyReader:
         self._fd, self._saved = fd, saved
         try:
             self._loop.add_reader(fd, self._on_readable)
+        except OSError:
+            # macOS cannot poll /dev/tty (`hyperdata < /dev/tty`): run without
+            # keys, Ctrl+C still works.
+            self._restore()
+            return self
         except BaseException:
             self._restore()
             raise
+        try:
+            # After Ctrl+Z and `fg` the shell has put the terminal back in line
+            # mode, where keys only arrive after Enter.
+            self._loop.add_signal_handler(signal.SIGCONT, tty.setcbreak, fd)
+            self._handles_resume = True
+        except (RuntimeError, ValueError):   # not the main thread
+            pass
         return self
 
     def __exit__(self, *exc) -> None:
@@ -103,6 +117,8 @@ class KeyReader:
             self._flush.cancel()
         if self._poll:
             self._poll.cancel()
+        if self._handles_resume:
+            self._loop.remove_signal_handler(signal.SIGCONT)
         if self._fd is not None:
             self._loop.remove_reader(self._fd)
             self._restore()
@@ -163,7 +179,9 @@ class KeyReader:
         while True:
             while msvcrt.kbhit():
                 ch = msvcrt.getwch()
-                if ch in ("\x00", "\xe0"):
+                # Prefix of an arrow key, unless nothing follows: "\xe0" is also
+                # the letter à, and reading again would block until the next key.
+                if ch in ("\x00", "\xe0") and msvcrt.kbhit():
                     name = names.get(msvcrt.getwch())
                     self._push([name] if name else [])
                 elif ch == "\x1b":

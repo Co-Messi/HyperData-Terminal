@@ -17,8 +17,9 @@ async def run_dashboard(
     """Start the hub and open `view`. Returns when the user quits."""
     # `kill` must unwind like Ctrl+C: leave the full screen, restore the
     # terminal and flush the database.
+    loop = asyncio.get_running_loop()
     try:
-        asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
+        loop.add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
     except (NotImplementedError, RuntimeError):
         pass   # Windows
     console = Console()
@@ -34,5 +35,9 @@ async def run_dashboard(
     except (KeyboardInterrupt, asyncio.CancelledError):
         pass
     finally:
+        try:   # already stopping: a second `kill` must not cut the flush short
+            loop.add_signal_handler(signal.SIGTERM, lambda: None)
+        except (NotImplementedError, RuntimeError):
+            pass
         await hub.stop()
         console.print("[bold bright_cyan]HyperData stopped.[/]")
